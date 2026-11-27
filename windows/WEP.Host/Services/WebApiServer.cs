@@ -22,17 +22,71 @@ public sealed class WebApiServer : IAsyncDisposable
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private sealed class WsClientConnection : IDisposable
+    {
+        public required string ClientId { get; init; }
+        public required string DeviceId { get; init; }
+        public required string DeviceName { get; init; }
+        public required WebSocket Socket { get; init; }
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
+        public DateTimeOffset LastSeenUtc { get; set; } = DateTimeOffset.UtcNow;
+
+        public async Task<bool> SendTextAsync(byte[] utf8Bytes, CancellationToken ct = default)
+        {
+            if (Socket.State != WebSocketState.Open) return false;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+
+            var locked = false;
+            try
+            {
+                await SendLock.WaitAsync(timeoutCts.Token);
+                locked = true;
+                if (Socket.State != WebSocketState.Open) return false;
+
+                await Socket.SendAsync(
+                    new ArraySegment<byte>(utf8Bytes),
+                    WebSocketMessageType.Text,
+                    endOfMessage: true,
+                    timeoutCts.Token);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (locked)
+                {
+                    try { SendLock.Release(); } catch { }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            SendLock.Dispose();
+            Socket.Dispose();
+        }
+    }
+
     private readonly ConfigService _config;
     private readonly SessionStore _sessions;
     private readonly WorkspaceService _workspace;
     private readonly AgyRunnerService _agy;
     private readonly TunnelService _tunnel;
     private readonly CursorExtensionService _cursorExt;
+    private readonly RendezvousService _rendezvous;
+    private readonly UpdateService _update;
     private readonly LogService _log;
 
-    private readonly ConcurrentDictionary<string, WebSocket> _wsClients = new();
+    private readonly ConcurrentDictionary<string, WsClientConnection> _wsClients = new();
     private WebApplication? _app;
     private string? _cachedLanUrl;
+    private string? _cachedTailscaleUrl;
+    private List<string> _cachedLanUrls = new();
+    private Func<Task>? _requestAppExitAsync;
 
     public bool IsRunning { get; private set; }
     public string? LastError { get; private set; }
@@ -48,6 +102,8 @@ public sealed class WebApiServer : IAsyncDisposable
         AgyRunnerService agy,
         TunnelService tunnel,
         CursorExtensionService cursorExt,
+        RendezvousService rendezvous,
+        UpdateService update,
         LogService log)
     {
         _config = config;
@@ -56,20 +112,67 @@ public sealed class WebApiServer : IAsyncDisposable
         _agy = agy;
         _tunnel = tunnel;
         _cursorExt = cursorExt;
+        _rendezvous = rendezvous;
+        _update = update;
         _log = log;
 
         _agy.BroadcastEvent += BroadcastWsAsync;
         _tunnel.StateChanged += OnTunnelStateChanged;
+        _update.UpdateAvailableDetected += OnUpdateAvailableDetected;
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+
+        _rendezvous.BindEndpointProvider(() => (
+            _tunnel.PublicUrl,
+            GetLanUrl(),
+            GetTailscaleUrl(),
+            GetAllLanUrls()));
+    }
+
+    public void SetAppExitCallback(Func<Task> exitCallback)
+    {
+        _requestAppExitAsync = exitCallback;
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (!IsRunning) return;
+        RefreshNetworkUrls();
+        _rendezvous.SchedulePublish();
+        _ = BroadcastEndpointsUpdatedAsync();
     }
 
     private void OnTunnelStateChanged()
     {
+        if (!IsRunning) return;
+        _rendezvous.SchedulePublish();
+        _ = BroadcastEndpointsUpdatedAsync();
+    }
+
+    private void OnUpdateAvailableDetected(RemoteVersionManifest manifest)
+    {
         if (!IsRunning || _wsClients.IsEmpty) return;
-        _ = BroadcastWsAsync("host.tunnel_updated", new
+        _ = BroadcastWsAsync("host.update_available", new
+        {
+            version = manifest.Version,
+            buildNumber = manifest.BuildNumber,
+            commitSha = manifest.CommitSha,
+            commitMessage = manifest.CommitMessage,
+            iosIpaUrl = manifest.IosIpaUrl,
+            iosManifestUrl = manifest.IosManifestUrl,
+            windowsSetupUrl = manifest.WindowsSetupUrl
+        });
+    }
+
+    private Task BroadcastEndpointsUpdatedAsync()
+    {
+        if (!IsRunning || _wsClients.IsEmpty) return Task.CompletedTask;
+        return BroadcastWsAsync("host.tunnel_updated", new
         {
             tunnelUrl = _tunnel.PublicUrl,
             tunnelStatus = _tunnel.Status,
-            lanUrl = GetLanUrl()
+            lanUrl = GetLanUrl(),
+            tailscaleUrl = GetTailscaleUrl(),
+            lanUrls = GetAllLanUrls()
         });
     }
 
@@ -82,7 +185,7 @@ public sealed class WebApiServer : IAsyncDisposable
         {
             await Task.Run(async () =>
             {
-                RefreshLanUrl();
+                RefreshNetworkUrls();
                 var builder = WebApplication.CreateSlimBuilder();
                 builder.Logging.ClearProviders();
                 builder.WebHost.UseKestrel(opts =>
@@ -93,22 +196,25 @@ public sealed class WebApiServer : IAsyncDisposable
                 var app = builder.Build();
                 app.UseWebSockets(new WebSocketOptions
                 {
-                    KeepAliveInterval = TimeSpan.FromSeconds(20)
+                    KeepAliveInterval = TimeSpan.FromSeconds(15)
                 });
 
                 app.Use(async (ctx, next) =>
                 {
-                    ctx.Response.Headers["X-WEP-Host"] = "1.1.0";
+                    ctx.Response.Headers["X-WEP-Host"] = AppVersionInfo.CurrentVersion;
                     if (ctx.Request.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase))
                     {
                         await next();
                         return;
                     }
 
-                    if (!IsAuthorized(ctx))
+                    var (authorized, hardLockRejected, reason) = CheckAccess(ctx);
+                    if (!authorized)
                     {
-                        ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                        await ctx.Response.WriteAsJsonAsync(new { error = "Unauthorized. Invalid or missing WEP token." });
+                        ctx.Response.StatusCode = hardLockRejected
+                            ? StatusCodes.Status403Forbidden
+                            : StatusCodes.Status401Unauthorized;
+                        await ctx.Response.WriteAsJsonAsync(new { error = reason ?? "Unauthorized. Invalid or missing WEP token." });
                         return;
                     }
 
@@ -123,6 +229,7 @@ public sealed class WebApiServer : IAsyncDisposable
             });
 
             ServerStateChanged?.Invoke();
+            _rendezvous.SchedulePublish();
             _log.Info("Server", $"WEP Host Gateway listening on http://0.0.0.0:{_config.Current.Port} (LAN: {GetLanUrl()})");
         }
         catch (Exception ex)
@@ -138,16 +245,17 @@ public sealed class WebApiServer : IAsyncDisposable
     {
         if (!IsRunning || _app == null) return;
 
-        foreach (var (_, ws) in _wsClients)
+        foreach (var (_, conn) in _wsClients)
         {
             try
             {
-                if (ws.State == WebSocketState.Open)
+                if (conn.Socket.State == WebSocketState.Open)
                 {
-                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Server stopping", CancellationToken.None);
+                    await conn.Socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Server stopping", CancellationToken.None);
                 }
             }
             catch { }
+            conn.Dispose();
         }
         _wsClients.Clear();
         ClientsChanged?.Invoke();
@@ -162,37 +270,93 @@ public sealed class WebApiServer : IAsyncDisposable
 
     public string GetLanUrl()
     {
-        return _cachedLanUrl ?? RefreshLanUrl();
+        if (string.IsNullOrWhiteSpace(_cachedLanUrl))
+        {
+            RefreshNetworkUrls();
+        }
+        return _cachedLanUrl ?? $"http://127.0.0.1:{_config.Current.Port}";
     }
 
-    public string RefreshLanUrl()
+    public string? GetTailscaleUrl() => _cachedTailscaleUrl;
+
+    public List<string> GetAllLanUrls() => _cachedLanUrls.ToList();
+
+    public string RefreshLanUrl() => RefreshNetworkUrls();
+
+    public string RefreshNetworkUrls()
     {
+        var port = _config.Current.Port;
+        var lanCandidates = new List<(int Score, string Url)>();
+        string? tailscaleUrl = null;
+
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
-                if (ni.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
-                    ni.Description.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
-                    ni.Description.Contains("WSL", StringComparison.OrdinalIgnoreCase))
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                var desc = ni.Description ?? string.Empty;
+                var name = ni.Name ?? string.Empty;
+                var isTailscaleIface = desc.Contains("Tailscale", StringComparison.OrdinalIgnoreCase) ||
+                                       name.Contains("Tailscale", StringComparison.OrdinalIgnoreCase);
+
+                if (!isTailscaleIface && ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                if (!isTailscaleIface &&
+                    (desc.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+                     desc.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
+                     desc.Contains("WSL", StringComparison.OrdinalIgnoreCase) ||
+                     desc.Contains("VMware", StringComparison.OrdinalIgnoreCase) ||
+                     desc.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase) ||
+                     desc.Contains("Docker", StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
                 }
 
-                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                var props = ni.GetIPProperties();
+                var hasGateway = props.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(g.Address));
+
+                foreach (var ua in props.UnicastAddresses)
                 {
-                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ua.Address))
                     {
-                        _cachedLanUrl = $"http://{ua.Address}:{_config.Current.Port}";
-                        return _cachedLanUrl;
+                        continue;
                     }
+
+                    var bytes = ua.Address.GetAddressBytes();
+                    var isTailscaleIp = bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127;
+                    var url = $"http://{ua.Address}:{port}";
+
+                    if (isTailscaleIface || isTailscaleIp)
+                    {
+                        tailscaleUrl ??= url;
+                        continue;
+                    }
+
+                    var score = 0;
+                    if (hasGateway) score += 100;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet) score += 20;
+                    else if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) score += 15;
+                    if (bytes[0] == 192 && bytes[1] == 168) score += 10;
+                    else if (bytes[0] == 10) score += 8;
+                    else if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) score += 6;
+
+                    lanCandidates.Add((score, url));
                 }
             }
         }
         catch { }
 
-        _cachedLanUrl = $"http://127.0.0.1:{_config.Current.Port}";
+        var orderedLan = lanCandidates
+            .OrderByDescending(x => x.Score)
+            .Select(x => x.Url)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        _cachedTailscaleUrl = tailscaleUrl;
+        _cachedLanUrls = orderedLan;
+        _cachedLanUrl = orderedLan.FirstOrDefault() ?? $"http://127.0.0.1:{port}";
         return _cachedLanUrl;
     }
 
@@ -200,11 +364,18 @@ public sealed class WebApiServer : IAsyncDisposable
     {
         return new PairingPayload
         {
+            HostId = _config.Current.HostId,
             Name = _config.Current.DeviceName,
             TunnelUrl = _tunnel.PublicUrl,
             LanUrl = GetLanUrl(),
+            TailscaleUrl = GetTailscaleUrl(),
+            LanUrls = GetAllLanUrls(),
             Token = _config.Current.AuthToken,
-            Version = "1.0.0"
+            RendezvousTopic = _config.Current.RendezvousTopic,
+            RendezvousSecret = _config.Current.RendezvousSecret,
+            HardLocked = _config.Current.HardLockSingleDevice && !string.IsNullOrWhiteSpace(_config.Current.BoundDeviceId),
+            BoundDeviceName = string.IsNullOrWhiteSpace(_config.Current.BoundDeviceName) ? null : _config.Current.BoundDeviceName,
+            Version = AppVersionInfo.CurrentVersion
         };
     }
 
@@ -212,17 +383,72 @@ public sealed class WebApiServer : IAsyncDisposable
     {
         app.MapGet("/api/health", (HttpContext ctx) =>
         {
-            var authed = IsAuthorized(ctx);
+            var (authed, lockedOther, _) = CheckAccess(ctx, autoBindLegacy: false);
             return Results.Ok(new
             {
                 ok = true,
                 authenticated = authed,
+                lockedToOtherDevice = lockedOther,
+                hostId = authed ? _config.Current.HostId : null,
                 name = _config.Current.DeviceName,
-                version = "2.0.0",
+                version = AppVersionInfo.CurrentVersion,
                 agyInstalled = _agy.IsAgyInstalled,
                 codexInstalled = _agy.IsCodexInstalled,
                 tunnelUrl = authed ? _tunnel.PublicUrl : null,
-                lanUrl = authed ? GetLanUrl() : null
+                lanUrl = authed ? GetLanUrl() : null,
+                tailscaleUrl = authed ? GetTailscaleUrl() : null,
+                lanUrls = authed ? GetAllLanUrls() : null,
+                hardLocked = authed && _config.Current.HardLockSingleDevice && !string.IsNullOrWhiteSpace(_config.Current.BoundDeviceId),
+                boundDeviceName = authed ? _config.Current.BoundDeviceName : null
+            });
+        });
+
+        app.MapPost("/api/pair/claim", (HttpContext ctx, PairClaimRequest req) =>
+        {
+            var deviceId = !string.IsNullOrWhiteSpace(req.DeviceId)
+                ? req.DeviceId.Trim()
+                : GetClientDeviceId(ctx);
+            var deviceName = !string.IsNullOrWhiteSpace(req.DeviceName)
+                ? req.DeviceName.Trim()
+                : GetClientDeviceName(ctx);
+
+            if (string.IsNullOrWhiteSpace(deviceId))
+            {
+                return Results.BadRequest(new { error = "DeviceId is required to pair." });
+            }
+
+            var cfg = _config.Current;
+            if (cfg.HardLockSingleDevice &&
+                !string.IsNullOrWhiteSpace(cfg.BoundDeviceId) &&
+                !string.Equals(cfg.BoundDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                _log.Warn("Security", $"Blocked pairing claim from {deviceName} ({deviceId[..Math.Min(8, deviceId.Length)]}) — host is hard-locked 1:1 to {cfg.BoundDeviceName}.");
+                return Results.Json(new
+                {
+                    ok = false,
+                    error = $"WEP Host đã khóa cứng 1-1 với '{cfg.BoundDeviceName}'. Bấm 'Mở Khóa / Đổi Máy' trên PC nếu muốn đổi điện thoại."
+                }, statusCode: 403);
+            }
+
+            var secret = _config.BindDevice(deviceId, deviceName);
+            _log.Info("Security", $"Hard-locked 1:1 pairing active for {cfg.BoundDeviceName} ({deviceId[..Math.Min(8, deviceId.Length)]}).");
+            _rendezvous.SchedulePublish();
+
+            return Results.Ok(new PairClaimResponse
+            {
+                Ok = true,
+                HostId = cfg.HostId,
+                HostName = cfg.DeviceName,
+                DeviceId = cfg.BoundDeviceId,
+                DeviceSecret = secret,
+                RendezvousTopic = cfg.RendezvousTopic,
+                RendezvousSecret = cfg.RendezvousSecret,
+                TunnelUrl = _tunnel.PublicUrl,
+                LanUrl = GetLanUrl(),
+                TailscaleUrl = GetTailscaleUrl(),
+                LanUrls = GetAllLanUrls(),
+                HardLocked = cfg.HardLockSingleDevice,
+                Message = $"Đã khóa cứng 1-1 với {cfg.BoundDeviceName}."
             });
         });
 
@@ -236,7 +462,9 @@ public sealed class WebApiServer : IAsyncDisposable
 
             return Results.Ok(new
             {
+                hostId = _config.Current.HostId,
                 deviceName = _config.Current.DeviceName,
+                version = AppVersionInfo.CurrentVersion,
                 agyInstalled = _agy.IsAgyInstalled,
                 codexInstalled = _agy.IsCodexInstalled,
                 defaultWorkspace = defaultWs,
@@ -244,10 +472,45 @@ public sealed class WebApiServer : IAsyncDisposable
                 tunnelUrl = _tunnel.PublicUrl,
                 tunnelStatus = _tunnel.Status,
                 lanUrl = GetLanUrl(),
+                tailscaleUrl = GetTailscaleUrl(),
+                lanUrls = GetAllLanUrls(),
+                rendezvousTopic = _config.Current.RendezvousTopic,
+                hardLocked = _config.Current.HardLockSingleDevice && !string.IsNullOrWhiteSpace(_config.Current.BoundDeviceId),
+                boundDeviceId = _config.Current.BoundDeviceId,
+                boundDeviceName = _config.Current.BoundDeviceName,
                 defaultSkipPermissions = _config.Current.DefaultSkipPermissions,
+                latestUpdate = _update.LatestManifest,
                 cursorLive,
                 models
             });
+        });
+
+        app.MapGet("/api/update/status", async (bool? check, CancellationToken ct) =>
+        {
+            if (check == true)
+            {
+                var refreshed = await _update.CheckForUpdatesAsync(includeCommitBuildCheck: true, ct);
+                return Results.Ok(refreshed);
+            }
+            return Results.Ok(_update.GetStatusSnapshot());
+        });
+
+        app.MapPost("/api/update/apply-host", () =>
+        {
+            if (_update.IsDownloading)
+            {
+                return Results.Ok(new { ok = true, message = "Đang tải và cập nhật WEP Host..." });
+            }
+            _ = _update.DownloadAndApplyUpdateAsync(_requestAppExitAsync);
+            return Results.Ok(new { ok = true, message = "Đã bắt đầu tải và tự động cập nhật WEP Host trên PC." });
+        });
+
+        app.MapPost("/api/update/prepare-ios", async (CancellationToken ct) =>
+        {
+            var (ok, message, ipaPath) = await _update.PrepareIosUpdateOnPcAsync(ct);
+            return ok
+                ? Results.Ok(new { ok = true, message, ipaPath })
+                : Results.BadRequest(new { ok = false, error = message });
         });
 
         app.MapGet("/api/cursor/live", () => Results.Ok(_cursorExt.GetLiveCursorState()));
@@ -502,60 +765,110 @@ public sealed class WebApiServer : IAsyncDisposable
 
             var ws = await ctx.WebSockets.AcceptWebSocketAsync();
             var clientId = Guid.NewGuid().ToString("N")[..8];
-            _wsClients[clientId] = ws;
+            var deviceId = GetClientDeviceId(ctx);
+            var deviceName = GetClientDeviceName(ctx);
+
+            // Evict any ghost/duplicate socket from the same phone (or all others when 1:1 hard-locked)
+            foreach (var (existingId, existingConn) in _wsClients)
+            {
+                var sameDevice = !string.IsNullOrWhiteSpace(deviceId) &&
+                                 string.Equals(existingConn.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+                if (sameDevice || _config.Current.HardLockSingleDevice)
+                {
+                    if (_wsClients.TryRemove(existingId, out _))
+                    {
+                        try
+                        {
+                            if (existingConn.Socket.State == WebSocketState.Open)
+                            {
+                                await existingConn.Socket.CloseAsync(
+                                    WebSocketCloseStatus.NormalClosure,
+                                    "Replaced by newer connection",
+                                    CancellationToken.None);
+                            }
+                        }
+                        catch { }
+                        existingConn.Dispose();
+                    }
+                }
+            }
+
+            var conn = new WsClientConnection
+            {
+                ClientId = clientId,
+                DeviceId = deviceId,
+                DeviceName = string.IsNullOrWhiteSpace(deviceName) ? "iPhone" : deviceName,
+                Socket = ws
+            };
+
+            _wsClients[clientId] = conn;
             ClientsChanged?.Invoke();
-            _log.Info("WS", $"iOS client {clientId} connected ({ctx.Connection.RemoteIpAddress}).");
+            _log.Info("WS", $"iOS client {clientId} ({conn.DeviceName}) connected ({ctx.Connection.RemoteIpAddress}).");
 
             try
             {
-                await SendWsMessageAsync(ws, "host.connected", new
+                await SendWsMessageAsync(conn, "host.connected", new
                 {
                     clientId,
+                    hostId = _config.Current.HostId,
                     deviceName = _config.Current.DeviceName,
+                    version = AppVersionInfo.CurrentVersion,
                     agyInstalled = _agy.IsAgyInstalled,
                     codexInstalled = _agy.IsCodexInstalled,
                     tunnelUrl = _tunnel.PublicUrl,
-                    lanUrl = GetLanUrl()
+                    lanUrl = GetLanUrl(),
+                    tailscaleUrl = GetTailscaleUrl(),
+                    lanUrls = GetAllLanUrls(),
+                    hardLocked = _config.Current.HardLockSingleDevice && !string.IsNullOrWhiteSpace(_config.Current.BoundDeviceId),
+                    boundDeviceName = _config.Current.BoundDeviceName,
+                    latestUpdate = _update.UpdateAvailable ? _update.LatestManifest : null
                 });
 
-                await ReceiveLoopAsync(clientId, ws);
+                await ReceiveLoopAsync(conn);
             }
             finally
             {
-                _wsClients.TryRemove(clientId, out _);
+                if (_wsClients.TryRemove(clientId, out var removed))
+                {
+                    removed.Dispose();
+                }
+                else
+                {
+                    conn.Dispose();
+                }
                 ClientsChanged?.Invoke();
                 _log.Info("WS", $"iOS client {clientId} disconnected.");
-                ws.Dispose();
             }
         });
     }
 
-    private async Task ReceiveLoopAsync(string clientId, WebSocket ws)
+    private async Task ReceiveLoopAsync(WsClientConnection conn)
     {
         var buffer = new byte[64 * 1024];
-        var ms = new MemoryStream();
+        using var ms = new MemoryStream();
 
-        while (ws.State == WebSocketState.Open)
+        while (conn.Socket.State == WebSocketState.Open)
         {
             ms.SetLength(0);
             WebSocketReceiveResult result;
             do
             {
-                result = await ws.ReceiveAsync(buffer, CancellationToken.None);
+                result = await conn.Socket.ReceiveAsync(buffer, CancellationToken.None);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
-                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed by client", CancellationToken.None);
+                    await conn.Socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed by client", CancellationToken.None);
                     return;
                 }
                 ms.Write(buffer, 0, result.Count);
             } while (!result.EndOfMessage);
 
+            conn.LastSeenUtc = DateTimeOffset.UtcNow;
             var text = Encoding.UTF8.GetString(ms.ToArray());
-            await HandleClientMessageAsync(ws, text);
+            await HandleClientMessageAsync(conn, text);
         }
     }
 
-    private async Task HandleClientMessageAsync(WebSocket ws, string json)
+    private async Task HandleClientMessageAsync(WsClientConnection conn, string json)
     {
         try
         {
@@ -565,7 +878,14 @@ public sealed class WebApiServer : IAsyncDisposable
             switch (msg.Type)
             {
                 case "ping":
-                    await SendWsMessageAsync(ws, "pong", new { ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+                    await SendWsMessageAsync(conn, "pong", new
+                    {
+                        seq = msg.Seq ?? 0,
+                        ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        tunnelUrl = _tunnel.PublicUrl,
+                        lanUrl = GetLanUrl(),
+                        tailscaleUrl = GetTailscaleUrl()
+                    });
                     break;
 
                 case "agent.start":
@@ -606,66 +926,160 @@ public sealed class WebApiServer : IAsyncDisposable
                             Cwd = msg.Cwd ?? _config.Current.DefaultWorkspace,
                             Command = msg.Command
                         });
-                        await SendWsMessageAsync(ws, "terminal.result", res);
+                        await SendWsMessageAsync(conn, "terminal.result", res);
                     }
                     break;
             }
         }
         catch (Exception ex)
         {
-            await SendWsMessageAsync(ws, "host.error", new { message = ex.Message });
+            await SendWsMessageAsync(conn, "host.error", new { message = ex.Message });
         }
     }
 
     private async Task BroadcastWsAsync(string type, object payload)
     {
+        if (_wsClients.IsEmpty) return;
+
         var envelope = JsonSerializer.Serialize(new { type, payload }, JsonOptions);
         var bytes = Encoding.UTF8.GetBytes(envelope);
-        var segment = new ArraySegment<byte>(bytes);
 
-        foreach (var (id, ws) in _wsClients)
+        foreach (var (id, conn) in _wsClients)
         {
-            if (ws.State != WebSocketState.Open) continue;
-            try
+            if (conn.Socket.State != WebSocketState.Open || !await conn.SendTextAsync(bytes))
             {
-                await ws.SendAsync(segment, WebSocketMessageType.Text, true, CancellationToken.None);
-            }
-            catch
-            {
-                _wsClients.TryRemove(id, out _);
+                if (_wsClients.TryRemove(id, out var dead))
+                {
+                    dead.Dispose();
+                    ClientsChanged?.Invoke();
+                }
             }
         }
     }
 
-    private static async Task SendWsMessageAsync(WebSocket ws, string type, object payload)
+    private static async Task SendWsMessageAsync(WsClientConnection conn, string type, object payload)
     {
-        if (ws.State != WebSocketState.Open) return;
+        if (conn.Socket.State != WebSocketState.Open) return;
         var envelope = JsonSerializer.Serialize(new { type, payload }, JsonOptions);
         var bytes = Encoding.UTF8.GetBytes(envelope);
-        await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
+        await conn.SendTextAsync(bytes);
     }
 
-    private bool IsAuthorized(HttpContext ctx)
+    private (bool Authorized, bool HardLockRejected, string? Reason) CheckAccess(HttpContext ctx, bool autoBindLegacy = true)
     {
-        var expected = _config.Current.AuthToken;
-        if (string.IsNullOrEmpty(expected)) return false;
+        var cfg = _config.Current;
+        var expectedToken = cfg.AuthToken;
+        if (string.IsNullOrEmpty(expectedToken)) return (false, false, "Host token not initialized.");
 
-        string? provided = null;
+        string? providedToken = null;
         if (ctx.Request.Headers.TryGetValue("Authorization", out var authHeader))
         {
             var raw = authHeader.ToString();
             if (raw.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             {
-                provided = raw["Bearer ".Length..].Trim();
+                providedToken = raw["Bearer ".Length..].Trim();
             }
         }
         else if (ctx.Request.Query.TryGetValue("token", out var tokenQuery))
         {
-            provided = tokenQuery.ToString();
+            providedToken = tokenQuery.ToString();
         }
 
-        if (string.IsNullOrEmpty(provided)) return false;
+        var providedDeviceSecret = GetClientDeviceSecret(ctx);
+        var tokenMatch = FixedEquals(expectedToken, providedToken);
+        var secretMatch = !string.IsNullOrEmpty(cfg.BoundDeviceSecret) && FixedEquals(cfg.BoundDeviceSecret, providedDeviceSecret);
 
+        if (!tokenMatch && !secretMatch)
+        {
+            return (false, false, "Unauthorized. Invalid or missing WEP token.");
+        }
+
+        if (!cfg.HardLockSingleDevice)
+        {
+            return (true, false, null);
+        }
+
+        // Skip pair/claim here so /api/pair/claim returns structured PairClaimResponse
+        if (ctx.Request.Path.Equals("/api/pair/claim", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, false, null);
+        }
+
+        var deviceId = GetClientDeviceId(ctx);
+        var deviceName = GetClientDeviceName(ctx);
+
+        if (string.IsNullOrWhiteSpace(cfg.BoundDeviceId))
+        {
+            if (autoBindLegacy && !string.IsNullOrWhiteSpace(deviceId))
+            {
+                _config.BindDevice(deviceId, string.IsNullOrWhiteSpace(deviceName) ? "iPhone" : deviceName);
+                _log.Info("Security", $"Auto-locked 1:1 to first authenticated device: {_config.Current.BoundDeviceName}");
+            }
+            return (true, false, null);
+        }
+
+        if (!string.IsNullOrWhiteSpace(deviceId) &&
+            string.Equals(cfg.BoundDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, false, null);
+        }
+
+        if (secretMatch && string.IsNullOrWhiteSpace(deviceId))
+        {
+            return (true, false, null);
+        }
+
+        return (false, true, $"WEP Host đã khóa cứng 1-1 với '{cfg.BoundDeviceName}'. Hãy mở khóa trên PC để kết nối thiết bị khác.");
+    }
+
+    private static string GetClientDeviceId(HttpContext ctx)
+    {
+        if (ctx.Request.Headers.TryGetValue("X-WEP-Device-Id", out var header))
+        {
+            var v = header.ToString().Trim();
+            if (!string.IsNullOrEmpty(v)) return v;
+        }
+        if (ctx.Request.Query.TryGetValue("deviceId", out var q))
+        {
+            var v = q.ToString().Trim();
+            if (!string.IsNullOrEmpty(v)) return v;
+        }
+        return string.Empty;
+    }
+
+    private static string GetClientDeviceName(HttpContext ctx)
+    {
+        if (ctx.Request.Headers.TryGetValue("X-WEP-Device-Name", out var header))
+        {
+            var v = header.ToString().Trim();
+            if (!string.IsNullOrEmpty(v)) return v;
+        }
+        if (ctx.Request.Query.TryGetValue("deviceName", out var q))
+        {
+            var v = q.ToString().Trim();
+            if (!string.IsNullOrEmpty(v)) return v;
+        }
+        return string.Empty;
+    }
+
+    private static string GetClientDeviceSecret(HttpContext ctx)
+    {
+        if (ctx.Request.Headers.TryGetValue("X-WEP-Device-Secret", out var header))
+        {
+            var v = header.ToString().Trim();
+            if (!string.IsNullOrEmpty(v)) return v;
+        }
+        if (ctx.Request.Query.TryGetValue("deviceSecret", out var q))
+        {
+            var v = q.ToString().Trim();
+            if (!string.IsNullOrEmpty(v)) return v;
+        }
+        return string.Empty;
+    }
+
+    private static bool FixedEquals(string? expected, string? provided)
+    {
+        if (string.IsNullOrEmpty(expected) || string.IsNullOrEmpty(provided)) return false;
         var a = Encoding.UTF8.GetBytes(expected);
         var b = Encoding.UTF8.GetBytes(provided);
         return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
@@ -673,6 +1087,7 @@ public sealed class WebApiServer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         await StopAsync();
     }
 }

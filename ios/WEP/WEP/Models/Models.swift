@@ -58,23 +58,90 @@ enum ReasoningEffort: String, CaseIterable, Identifiable {
 }
 
 struct HostProfile: Codable, Identifiable, Equatable {
-    var id: String { "\(name)-\(token.prefix(8))" }
+    var id: String {
+        if let hostId, !hostId.isEmpty { return hostId }
+        return "\(name)-\(token.prefix(8))"
+    }
+    var hostId: String?
     var name: String
     var tunnelUrl: String?
     var lanUrl: String?
+    var tailscaleUrl: String?
+    var lanUrls: [String]?
     var token: String
+    var deviceSecret: String?
+    var rendezvousTopic: String?
+    var rendezvousSecret: String?
+    var isHardLocked: Bool?
     var version: String?
+}
+
+struct PairClaimResponse: Codable {
+    let ok: Bool
+    let hostId: String
+    let hostName: String
+    let deviceId: String
+    let deviceSecret: String
+    let rendezvousTopic: String?
+    let rendezvousSecret: String?
+    let tunnelUrl: String?
+    let lanUrl: String?
+    let tailscaleUrl: String?
+    let lanUrls: [String]?
+    let hardLocked: Bool?
+    let message: String?
+}
+
+struct RemoteVersionManifest: Codable, Equatable {
+    let version: String
+    let buildNumber: Int?
+    let commitSha: String?
+    let commitMessage: String?
+    let publishedAt: String?
+    let windowsSetupUrl: String?
+    let windowsHostUrl: String?
+    let windowsSha256: String?
+    let iosIpaUrl: String?
+    let iosManifestUrl: String?
+    let releaseHtmlUrl: String?
+}
+
+struct HostUpdateStatusResponse: Codable {
+    let currentVersion: String
+    let currentCommitSha: String?
+    let updateAvailable: Bool
+    let isDownloading: Bool
+    let downloadPercent: Int
+    let isBuildingOnGitHub: Bool
+    let statusMessage: String?
+    let latest: RemoteVersionManifest?
+}
+
+struct RendezvousBeaconPayload: Codable {
+    let hostId: String?
+    let name: String?
+    let tunnelUrl: String?
+    let lanUrl: String?
+    let tailscaleUrl: String?
+    let lanUrls: [String]?
+    let ts: Int64?
 }
 
 struct HealthResponse: Codable {
     let ok: Bool
     let authenticated: Bool?
+    let lockedToOtherDevice: Bool?
+    let hostId: String?
     let name: String?
     let version: String?
     let agyInstalled: Bool?
     let codexInstalled: Bool?
     let tunnelUrl: String?
     let lanUrl: String?
+    let tailscaleUrl: String?
+    let lanUrls: [String]?
+    let hardLocked: Bool?
+    let boundDeviceName: String?
 }
 
 struct CursorLiveState: Codable {
@@ -86,7 +153,9 @@ struct CursorLiveState: Codable {
 }
 
 struct HostInfoResponse: Codable {
+    let hostId: String?
     let deviceName: String
+    let version: String?
     let agyInstalled: Bool
     let codexInstalled: Bool?
     let defaultWorkspace: String
@@ -94,7 +163,14 @@ struct HostInfoResponse: Codable {
     let tunnelUrl: String?
     let tunnelStatus: String?
     let lanUrl: String?
+    let tailscaleUrl: String?
+    let lanUrls: [String]?
+    let rendezvousTopic: String?
+    let hardLocked: Bool?
+    let boundDeviceId: String?
+    let boundDeviceName: String?
     let defaultSkipPermissions: Bool?
+    let latestUpdate: RemoteVersionManifest?
     let cursorLive: CursorLiveState?
     let models: [AiModelOption]
 }

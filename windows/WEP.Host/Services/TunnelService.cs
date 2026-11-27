@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace WEP.Host.Services;
 
@@ -12,8 +14,17 @@ public sealed partial class TunnelService : IDisposable
 
     private readonly ConfigService _config;
     private readonly LogService _log;
+    private readonly object _lifecycleLock = new();
+    private readonly HttpClient _healthHttp;
+
     private Process? _tunnelProcess;
-    private CancellationTokenSource? _tunnelCts;
+    private CancellationTokenSource? _supervisorCts;
+    private CancellationTokenSource? _runCts;
+    private Task? _supervisorTask;
+    private volatile bool _desiredRunning;
+    private volatile bool _forceRestartRequested;
+    private int _consecutiveHealthFailures;
+    private DateTimeOffset _lastNetEventAt = DateTimeOffset.MinValue;
 
     public string? PublicUrl { get; private set; }
     public string Status { get; private set; } = "Stopped";
@@ -27,6 +38,39 @@ public sealed partial class TunnelService : IDisposable
     {
         _config = config;
         _log = log;
+
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(6),
+            PooledConnectionLifetime = TimeSpan.FromSeconds(30)
+        };
+        _healthHttp = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (!_desiredRunning) return;
+        var now = DateTimeOffset.UtcNow;
+        if ((now - _lastNetEventAt).TotalSeconds < 3) return;
+        _lastNetEventAt = now;
+        _log.Info("Tunnel", "Network change detected; verifying tunnel edge health...");
+        _ = CheckHealthAndHealAsync();
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume && _desiredRunning)
+        {
+            _log.Info("Tunnel", "Windows resumed from sleep/standby; verifying tunnel edge health...");
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(2500);
+                await CheckHealthAndHealAsync();
+            });
+        }
     }
 
     public string? FindCloudflaredPath()
@@ -102,110 +146,260 @@ public sealed partial class TunnelService : IDisposable
         return destPath;
     }
 
-    public async Task StartAsync(CancellationToken ct = default)
+    public Task StartAsync(CancellationToken ct = default)
     {
-        if (IsRunning || IsBusy) return;
-
         var mode = _config.Current.TunnelMode;
         if (mode == "off")
         {
-            Status = "Disabled (LAN only)";
+            _desiredRunning = false;
+            Status = "Disabled (LAN / Tailscale only)";
             PublicUrl = null;
             IsBusy = false;
             DownloadPercent = null;
             StateChanged?.Invoke();
-            return;
+            return Task.CompletedTask;
         }
 
-        IsBusy = true;
-        _tunnelCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var token = _tunnelCts.Token;
-
-        try
+        lock (_lifecycleLock)
         {
-            var exePath = await Task.Run(() => EnsureCloudflaredAsync(token), token);
-
-            var psi = new ProcessStartInfo
+            if (_desiredRunning && _supervisorTask is { IsCompleted: false })
             {
-                FileName = exePath,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            if (mode == "named" && !string.IsNullOrWhiteSpace(_config.Current.CloudflareTunnelToken))
-            {
-                psi.ArgumentList.Add("tunnel");
-                psi.ArgumentList.Add("--no-autoupdate");
-                psi.ArgumentList.Add("--protocol");
-                psi.ArgumentList.Add("http2");
-                psi.ArgumentList.Add("--edge-ip-version");
-                psi.ArgumentList.Add("4");
-                psi.ArgumentList.Add("run");
-                psi.ArgumentList.Add("--token");
-                psi.ArgumentList.Add(_config.Current.CloudflareTunnelToken.Trim());
-                PublicUrl = string.IsNullOrWhiteSpace(_config.Current.CustomPublicDomain)
-                    ? null
-                    : EnsureHttps(_config.Current.CustomPublicDomain);
-                Status = "Connecting Named Tunnel...";
-            }
-            else
-            {
-                psi.ArgumentList.Add("tunnel");
-                psi.ArgumentList.Add("--no-autoupdate");
-                psi.ArgumentList.Add("--protocol");
-                psi.ArgumentList.Add("http2");
-                psi.ArgumentList.Add("--edge-ip-version");
-                psi.ArgumentList.Add("4");
-                psi.ArgumentList.Add("--url");
-                psi.ArgumentList.Add($"http://127.0.0.1:{_config.Current.Port}");
-                PublicUrl = null;
-                Status = "Connecting to Cloudflare Edge...";
+                return Task.CompletedTask;
             }
 
+            _desiredRunning = true;
+            _forceRestartRequested = false;
+            _supervisorCts?.Cancel();
+            _supervisorCts?.Dispose();
+            _supervisorCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var token = _supervisorCts.Token;
+            _supervisorTask = Task.Run(() => RunSupervisorLoopAsync(token), token);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task RunSupervisorLoopAsync(CancellationToken ct)
+    {
+        var backoffSeconds = 2;
+
+        while (_desiredRunning && !ct.IsCancellationRequested)
+        {
+            var mode = _config.Current.TunnelMode;
+            if (mode == "off")
+            {
+                _desiredRunning = false;
+                break;
+            }
+
+            IsBusy = true;
+            _consecutiveHealthFailures = 0;
+            _forceRestartRequested = false;
             StateChanged?.Invoke();
 
-            _tunnelProcess = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            _tunnelProcess.Exited += (_, _) =>
+            try
+            {
+                var exePath = await EnsureCloudflaredAsync(ct);
+                var psi = BuildProcessStartInfo(exePath, mode);
+
+                _runCts?.Cancel();
+                _runCts?.Dispose();
+                _runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var runToken = _runCts.Token;
+
+                var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                _tunnelProcess = proc;
+
+                if (mode == "named" && !string.IsNullOrWhiteSpace(_config.Current.CloudflareTunnelToken))
+                {
+                    PublicUrl = string.IsNullOrWhiteSpace(_config.Current.CustomPublicDomain)
+                        ? null
+                        : EnsureHttps(_config.Current.CustomPublicDomain);
+                    Status = "Connecting Named Tunnel...";
+                }
+                else
+                {
+                    PublicUrl = null;
+                    Status = "Connecting to Cloudflare Edge...";
+                }
+
+                StateChanged?.Invoke();
+
+                proc.Start();
+                _log.Info("Tunnel", $"Started cloudflared ({mode}) targeting 127.0.0.1:{_config.Current.Port}");
+
+                var stderrTask = MonitorOutputAsync(proc.StandardError, runToken);
+                var stdoutTask = MonitorOutputAsync(proc.StandardOutput, runToken);
+                var startupWatchdog = WatchdogConnectionAsync(proc, runToken);
+                var healthWatchdog = KeepAliveHealthWatchdogAsync(proc, runToken);
+
+                await proc.WaitForExitAsync(ct);
+
+                _runCts.Cancel();
+                try { await Task.WhenAll(stderrTask, stdoutTask, startupWatchdog, healthWatchdog); } catch { }
+
+                var exitCode = proc.ExitCode;
+                proc.Dispose();
+                if (ReferenceEquals(_tunnelProcess, proc))
+                {
+                    _tunnelProcess = null;
+                }
+
+                if (!_desiredRunning || ct.IsCancellationRequested) break;
+
+                PublicUrl = null;
+                IsBusy = false;
+                DownloadPercent = null;
+                Status = _forceRestartRequested
+                    ? "Self-healing Cloudflare Tunnel..."
+                    : $"Tunnel disconnected (code {exitCode}); reconnecting in {backoffSeconds}s...";
+                StateChanged?.Invoke();
+
+                _log.Warn("Tunnel", $"cloudflared exited (code {exitCode}). Auto-restarting in {backoffSeconds}s...");
+                await Task.Delay(TimeSpan.FromSeconds(_forceRestartRequested ? 1 : backoffSeconds), ct);
+                backoffSeconds = _forceRestartRequested ? 2 : Math.Min(backoffSeconds * 2, 15);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
             {
                 PublicUrl = null;
                 IsBusy = false;
                 DownloadPercent = null;
-                Status = "Stopped";
+                Status = $"Tunnel retry in {backoffSeconds}s: {ex.Message}";
                 StateChanged?.Invoke();
-            };
+                _log.Error("Tunnel", $"Supervisor error: {ex.Message}. Retrying in {backoffSeconds}s...");
 
-            _tunnelProcess.Start();
-            _log.Info("Tunnel", $"Started cloudflared ({mode}) targeting 127.0.0.1:{_config.Current.Port}");
+                try { await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), ct); } catch { break; }
+                backoffSeconds = Math.Min(backoffSeconds * 2, 15);
+            }
+        }
 
-            _ = MonitorOutputAsync(_tunnelProcess.StandardError, token);
-            _ = MonitorOutputAsync(_tunnelProcess.StandardOutput, token);
-            _ = WatchdogConnectionAsync(token);
-        }
-        catch (OperationCanceledException)
+        CleanupProcessOnly();
+        PublicUrl = null;
+        IsBusy = false;
+        DownloadPercent = null;
+        Status = _config.Current.TunnelMode == "off" ? "Disabled (LAN / Tailscale only)" : "Stopped";
+        StateChanged?.Invoke();
+    }
+
+    private ProcessStartInfo BuildProcessStartInfo(string exePath, string mode)
+    {
+        var psi = new ProcessStartInfo
         {
-            Status = "Stopped";
-            IsBusy = false;
-            DownloadPercent = null;
-            StateChanged?.Invoke();
-        }
-        catch (Exception ex)
+            FileName = exePath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        if (mode == "named" && !string.IsNullOrWhiteSpace(_config.Current.CloudflareTunnelToken))
         {
-            Status = $"Error: {ex.Message}";
-            PublicUrl = null;
-            IsBusy = false;
-            DownloadPercent = null;
-            StateChanged?.Invoke();
-            _log.Error("Tunnel", $"Failed to start tunnel: {ex.Message}");
+            psi.ArgumentList.Add("tunnel");
+            psi.ArgumentList.Add("--no-autoupdate");
+            psi.ArgumentList.Add("--protocol");
+            psi.ArgumentList.Add("http2");
+            psi.ArgumentList.Add("--edge-ip-version");
+            psi.ArgumentList.Add("4");
+            psi.ArgumentList.Add("run");
+            psi.ArgumentList.Add("--token");
+            psi.ArgumentList.Add(_config.Current.CloudflareTunnelToken.Trim());
+        }
+        else
+        {
+            psi.ArgumentList.Add("tunnel");
+            psi.ArgumentList.Add("--no-autoupdate");
+            psi.ArgumentList.Add("--protocol");
+            psi.ArgumentList.Add("http2");
+            psi.ArgumentList.Add("--edge-ip-version");
+            psi.ArgumentList.Add("4");
+            psi.ArgumentList.Add("--url");
+            psi.ArgumentList.Add($"http://127.0.0.1:{_config.Current.Port}");
+        }
+
+        return psi;
+    }
+
+    private async Task KeepAliveHealthWatchdogAsync(Process proc, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(20), ct);
+            while (!ct.IsCancellationRequested && _desiredRunning && !proc.HasExited)
+            {
+                await CheckHealthAndHealAsync(ct);
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            }
+        }
+        catch { }
+    }
+
+    private async Task CheckHealthAndHealAsync(CancellationToken ct = default)
+    {
+        var url = PublicUrl;
+        var proc = _tunnelProcess;
+        if (!_desiredRunning || proc == null || proc.HasExited || string.IsNullOrWhiteSpace(url))
+        {
+            return;
+        }
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{url.TrimEnd('/')}/api/health");
+            using var resp = await _healthHttp.SendAsync(req, ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                _consecutiveHealthFailures = 0;
+                return;
+            }
+
+            _consecutiveHealthFailures++;
+            _log.Warn("Tunnel", $"Edge health probe returned {(int)resp.StatusCode} ({_consecutiveHealthFailures}/3).");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _consecutiveHealthFailures++;
+            _log.Warn("Tunnel", $"Edge health probe failed ({_consecutiveHealthFailures}/3): {ex.Message}");
+        }
+
+        if (_consecutiveHealthFailures >= 3)
+        {
+            _log.Warn("Tunnel", "Tunnel health check failed 3x; self-healing cloudflared...");
+            _forceRestartRequested = true;
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch { }
         }
     }
 
     public void Stop()
     {
+        _desiredRunning = false;
         try
         {
-            _tunnelCts?.Cancel();
+            _supervisorCts?.Cancel();
+            _runCts?.Cancel();
+        }
+        catch { }
+
+        CleanupProcessOnly();
+        PublicUrl = null;
+        IsBusy = false;
+        DownloadPercent = null;
+        Status = "Stopped";
+        StateChanged?.Invoke();
+        _log.Info("Tunnel", "Cloudflare Tunnel stopped.");
+    }
+
+    private void CleanupProcessOnly()
+    {
+        try
+        {
             if (_tunnelProcess is { HasExited: false })
             {
                 _tunnelProcess.Kill(entireProcessTree: true);
@@ -216,26 +410,22 @@ public sealed partial class TunnelService : IDisposable
         {
             _tunnelProcess?.Dispose();
             _tunnelProcess = null;
-            PublicUrl = null;
-            IsBusy = false;
-            DownloadPercent = null;
-            Status = "Stopped";
-            StateChanged?.Invoke();
-            _log.Info("Tunnel", "Cloudflare Tunnel stopped.");
         }
     }
 
-    private async Task WatchdogConnectionAsync(CancellationToken ct)
+    private async Task WatchdogConnectionAsync(Process proc, CancellationToken ct)
     {
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(25), ct);
-            if (IsRunning && string.IsNullOrEmpty(PublicUrl) && _config.Current.TunnelMode == "quick")
+            if (!proc.HasExited && string.IsNullOrEmpty(PublicUrl) && _config.Current.TunnelMode == "quick")
             {
                 IsBusy = false;
-                Status = "Waiting for Cloudflare edge (check internet/firewall or Stop & Retry)";
+                Status = "Waiting for Cloudflare edge (auto-retrying)...";
                 StateChanged?.Invoke();
-                _log.Warn("Tunnel", "Cloudflare Quick Tunnel took >25s without assigning a URL. Check internet/firewall or Live Console.");
+                _log.Warn("Tunnel", "Quick Tunnel took >25s without assigning a URL; forcing fresh edge retry...");
+                _forceRestartRequested = true;
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
             }
         }
         catch { }
@@ -256,7 +446,8 @@ public sealed partial class TunnelService : IDisposable
                     PublicUrl = match.Value;
                     IsBusy = false;
                     DownloadPercent = null;
-                    Status = "Connected (Cloudflare Quick Tunnel)";
+                    _consecutiveHealthFailures = 0;
+                    Status = "Connected (Cloudflare Quick Tunnel 24/7)";
                     StateChanged?.Invoke();
                     _log.Info("Tunnel", $"Public Tunnel URL ready: {PublicUrl}");
                 }
@@ -264,8 +455,9 @@ public sealed partial class TunnelService : IDisposable
                 {
                     IsBusy = false;
                     DownloadPercent = null;
+                    _consecutiveHealthFailures = 0;
                     Status = _config.Current.TunnelMode == "named"
-                        ? "Connected (Cloudflare Named Tunnel)"
+                        ? "Connected (Cloudflare Named Tunnel 24/7)"
                         : (string.IsNullOrEmpty(PublicUrl) ? "Connected (Cloudflare Edge)" : Status);
                     StateChanged?.Invoke();
                     _log.Info("Tunnel", "Tunnel edge connection registered.");
@@ -292,5 +484,11 @@ public sealed partial class TunnelService : IDisposable
     [GeneratedRegex(@"https://[a-zA-Z0-9\-]+\.trycloudflare\.com", RegexOptions.Compiled)]
     private static partial Regex TryCloudflareRegex();
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        Stop();
+        _healthHttp.Dispose();
+    }
 }

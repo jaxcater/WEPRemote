@@ -6,20 +6,51 @@ struct PairingView: View {
     @Environment(\.dismiss) var dismiss
 
     @State private var name = "Home PC"
+    @State private var hostId = ""
     @State private var tunnelUrl = ""
     @State private var lanUrl = ""
+    @State private var tailscaleUrl = ""
+    @State private var lanUrls: [String] = []
     @State private var token = ""
+    @State private var rendezvousTopic = ""
+    @State private var rendezvousSecret = ""
     @State private var showQrScanner = false
+    @State private var showUnpairConfirm = false
     @State private var statusText: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Quick Pair via QR Code") {
+                if let bound = appState.activeProfile, bound.isHardLocked == true {
+                    Section("Khóa Cứng 1:1 (Single-Host Lock)") {
+                        HStack(spacing: 10) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 20))
+                                .foregroundColor(AgyTheme.success)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Đang khóa cứng 1:1 với \(bound.name)")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(AgyTheme.success)
+                                Text("Device ID: \(appState.deviceIdentity.deviceId.prefix(12))...")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(AgyTheme.textSecondary)
+                            }
+                        }
+
+                        Button(role: .destructive) {
+                            showUnpairConfirm = true
+                        } label: {
+                            Label("Mở khóa & đổi sang Windows PC khác", systemImage: "lock.open")
+                        }
+                    }
+                    .listRowBackground(AgyTheme.bgCard)
+                }
+
+                Section("Ghép Nối Nhanh & Khóa Cứng 1:1") {
                     Button {
                         showQrScanner = true
                     } label: {
-                        Label("Scan QR Code on WEP Host", systemImage: "qrcode.viewfinder")
+                        Label("Quét QR Code trên WEP Host", systemImage: "qrcode.viewfinder")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(AgyTheme.accentCyan)
                     }
@@ -29,19 +60,23 @@ struct PairingView: View {
                             parsePairingJSON(paste)
                         }
                     } label: {
-                        Label("Paste Pairing JSON from Clipboard", systemImage: "doc.on.clipboard")
+                        Label("Dán Pairing JSON từ Clipboard", systemImage: "doc.on.clipboard")
                             .foregroundColor(AgyTheme.textPrimary)
                     }
                 }
                 .listRowBackground(AgyTheme.bgCard)
 
-                Section("Host Credentials") {
+                Section("Thông Tin Kết Nối PC") {
                     TextField("PC Name", text: $name)
                     TextField("Cloudflare Tunnel URL (https://...)", text: $tunnelUrl)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     TextField("LAN URL (http://192.168.x.x:8420)", text: $lanUrl)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    TextField("Tailscale URL (tùy chọn)", text: $tailscaleUrl)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -78,7 +113,7 @@ struct PairingView: View {
                             if appState.isConnecting {
                                 ProgressView().tint(.white)
                             } else {
-                                Text("Connect to Home PC")
+                                Text("Khóa Cứng 1:1 & Kết Nối PC")
                                     .fontWeight(.semibold)
                             }
                             Spacer()
@@ -87,68 +122,13 @@ struct PairingView: View {
                     .listRowBackground(AgyTheme.accentIndigo)
                     .foregroundColor(.white)
                     .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (tunnelUrl.isEmpty && lanUrl.isEmpty))
-                }
-
-                if !appState.profiles.isEmpty {
-                    Section("Saved PCs") {
-                        ForEach(appState.profiles) { profile in
-                            Button {
-                                name = profile.name
-                                tunnelUrl = profile.tunnelUrl ?? ""
-                                lanUrl = profile.lanUrl ?? ""
-                                token = profile.token
-                                Task {
-                                    await appState.connect(to: profile)
-                                    if appState.isConnected { dismiss() }
-                                }
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(profile.name)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(AgyTheme.textPrimary)
-                                        if let t = profile.tunnelUrl, !t.isEmpty {
-                                            Text("Tunnel: \(t)")
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .foregroundColor(AgyTheme.accentCyan)
-                                                .lineLimit(1)
-                                        } else {
-                                            Text("No Tunnel URL saved (re-scan QR with Tunnel active)")
-                                                .font(.system(size: 11))
-                                                .foregroundColor(AgyTheme.warning)
-                                                .lineLimit(1)
-                                        }
-                                        if let l = profile.lanUrl, !l.isEmpty {
-                                            Text("LAN: \(l)")
-                                                .font(.system(size: 10.5, design: .monospaced))
-                                                .foregroundColor(AgyTheme.textMuted)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    if appState.activeProfile?.id == profile.id && appState.isConnected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundColor(AgyTheme.success)
-                                    }
-                                }
-                            }
-                            .swipeActions {
-                                Button(role: .destructive) {
-                                    appState.removeProfile(profile)
-                                } label: {
-                                    Label("Remove", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                    .listRowBackground(AgyTheme.bgCard)
+                              (tunnelUrl.isEmpty && lanUrl.isEmpty && tailscaleUrl.isEmpty))
                 }
             }
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .background(AgyTheme.bgCanvas)
-            .navigationTitle("Pair Windows Host")
+            .navigationTitle("Pair Windows Host (1:1)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -172,12 +152,34 @@ struct PairingView: View {
                     parsePairingJSON(scanned)
                 }
             }
+            .alert("Mở khóa cứng 1:1?", isPresented: $showUnpairConfirm) {
+                Button("Hủy", role: .cancel) {}
+                Button("Mở khóa", role: .destructive) {
+                    appState.unpairHardLockedHost()
+                    name = "Home PC"
+                    hostId = ""
+                    tunnelUrl = ""
+                    lanUrl = ""
+                    tailscaleUrl = ""
+                    lanUrls = []
+                    token = ""
+                    rendezvousTopic = ""
+                    rendezvousSecret = ""
+                }
+            } message: {
+                Text("iPhone này sẽ gỡ liên kết với PC hiện tại để bạn quét QR ghép với máy mới.")
+            }
             .onAppear {
                 if token.isEmpty, let current = appState.activeProfile {
                     name = current.name
+                    hostId = current.hostId ?? ""
                     tunnelUrl = current.tunnelUrl ?? ""
                     lanUrl = current.lanUrl ?? ""
+                    tailscaleUrl = current.tailscaleUrl ?? ""
+                    lanUrls = current.lanUrls ?? []
                     token = current.token
+                    rendezvousTopic = current.rendezvousTopic ?? ""
+                    rendezvousSecret = current.rendezvousSecret ?? ""
                 }
             }
         }
@@ -190,20 +192,32 @@ struct PairingView: View {
             return
         }
         name = payload.name
+        hostId = payload.hostId ?? ""
         tunnelUrl = WEPClient.normalizeBaseURL(payload.tunnelUrl, isTunnel: true)
         lanUrl = WEPClient.normalizeBaseURL(payload.lanUrl, isTunnel: false)
+        tailscaleUrl = WEPClient.normalizeBaseURL(payload.tailscaleUrl, isTunnel: false)
+        lanUrls = payload.lanUrls ?? []
         token = payload.token
-        statusText = "Pairing info loaded. Connecting..."
+        rendezvousTopic = payload.rendezvousTopic ?? ""
+        rendezvousSecret = payload.rendezvousSecret ?? ""
+        statusText = "Đã đọc thông tin ghép nối. Đang khóa cứng 1:1 & kết nối..."
         Task { await connectNow() }
     }
 
     private func connectNow() async {
         let profile = HostProfile(
+            hostId: hostId.isEmpty ? nil : hostId,
             name: name.isEmpty ? "Home PC" : name,
             tunnelUrl: WEPClient.normalizeBaseURL(tunnelUrl, isTunnel: true),
             lanUrl: WEPClient.normalizeBaseURL(lanUrl, isTunnel: false),
+            tailscaleUrl: WEPClient.normalizeBaseURL(tailscaleUrl, isTunnel: false),
+            lanUrls: lanUrls.isEmpty ? nil : lanUrls,
             token: token.trimmingCharacters(in: .whitespacesAndNewlines),
-            version: "2.1.0"
+            deviceSecret: appState.activeProfile?.deviceSecret,
+            rendezvousTopic: rendezvousTopic.isEmpty ? nil : rendezvousTopic,
+            rendezvousSecret: rendezvousSecret.isEmpty ? nil : rendezvousSecret,
+            isHardLocked: true,
+            version: UpdateManager.shared.currentVersion
         )
         await appState.addOrUpdateAndConnect(profile: profile)
         if appState.isConnected {

@@ -1,14 +1,54 @@
+using System.Reflection;
 using System.Text.Json.Serialization;
 
 namespace WEP.Host.Models;
+
+public static class AppVersionInfo
+{
+    public static string InformationalVersion { get; } =
+        Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion ?? "2.2.0";
+
+    public static string CurrentVersion
+    {
+        get
+        {
+            var plusIdx = InformationalVersion.IndexOf('+');
+            var clean = plusIdx >= 0 ? InformationalVersion[..plusIdx] : InformationalVersion;
+            return string.IsNullOrWhiteSpace(clean) ? "2.2.0" : clean;
+        }
+    }
+
+    public static string CommitSha
+    {
+        get
+        {
+            var plusIdx = InformationalVersion.IndexOf('+');
+            return plusIdx >= 0 && plusIdx + 1 < InformationalVersion.Length
+                ? InformationalVersion[(plusIdx + 1)..]
+                : "local";
+        }
+    }
+
+    public static int BuildNumber
+    {
+        get
+        {
+            var parts = CurrentVersion.Split('.');
+            return parts.Length >= 3 && int.TryParse(parts[2], out var b) ? b : 0;
+        }
+    }
+}
 
 public sealed class HostConfig
 {
     public int Port { get; set; } = 8420;
     public string AuthToken { get; set; } = string.Empty;
     public string DeviceName { get; set; } = Environment.MachineName;
+    public string HostId { get; set; } = string.Empty;
     public string DefaultWorkspace { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    public bool AutoStartWithWindows { get; set; } = false;
+    public bool AutoStartWithWindows { get; set; } = true;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool KeepAwake { get; set; } = true;
     public bool StartTunnelOnLaunch { get; set; } = true;
@@ -19,6 +59,14 @@ public sealed class HostConfig
     public string CodexExecutablePath { get; set; } = string.Empty;
     public string CursorCliPath { get; set; } = string.Empty;
     public bool DefaultSkipPermissions { get; set; } = true;
+    public bool HardLockSingleDevice { get; set; } = true;
+    public string BoundDeviceId { get; set; } = string.Empty;
+    public string BoundDeviceName { get; set; } = string.Empty;
+    public string BoundDeviceSecret { get; set; } = string.Empty;
+    public DateTimeOffset? BoundAt { get; set; }
+    public string RendezvousTopic { get; set; } = string.Empty;
+    public string RendezvousSecret { get; set; } = string.Empty;
+    public bool AutoCheckUpdates { get; set; } = true;
     public List<string> PinnedWorkspaces { get; set; } = new();
     public List<string> AllowedRoots { get; set; } = new();
 }
@@ -229,16 +277,76 @@ public sealed class TerminalExecResponse
 
 public sealed class PairingPayload
 {
+    public string HostId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? TunnelUrl { get; set; }
     public string? LanUrl { get; set; }
+    public string? TailscaleUrl { get; set; }
+    public List<string> LanUrls { get; set; } = new();
     public string Token { get; set; } = string.Empty;
-    public string Version { get; set; } = "2.0.0";
+    public string RendezvousTopic { get; set; } = string.Empty;
+    public string RendezvousSecret { get; set; } = string.Empty;
+    public bool HardLocked { get; set; }
+    public string? BoundDeviceName { get; set; }
+    public string Version { get; set; } = AppVersionInfo.CurrentVersion;
+}
+
+public sealed class PairClaimRequest
+{
+    public string DeviceId { get; set; } = string.Empty;
+    public string DeviceName { get; set; } = "iPhone";
+    public bool ForceRebind { get; set; }
+}
+
+public sealed class PairClaimResponse
+{
+    public bool Ok { get; set; }
+    public string HostId { get; set; } = string.Empty;
+    public string HostName { get; set; } = string.Empty;
+    public string DeviceId { get; set; } = string.Empty;
+    public string DeviceSecret { get; set; } = string.Empty;
+    public string RendezvousTopic { get; set; } = string.Empty;
+    public string RendezvousSecret { get; set; } = string.Empty;
+    public string? TunnelUrl { get; set; }
+    public string? LanUrl { get; set; }
+    public string? TailscaleUrl { get; set; }
+    public List<string> LanUrls { get; set; } = new();
+    public bool HardLocked { get; set; }
+    public string Message { get; set; } = string.Empty;
+}
+
+public sealed class RemoteVersionManifest
+{
+    public string Version { get; set; } = string.Empty;
+    public int BuildNumber { get; set; }
+    public string CommitSha { get; set; } = string.Empty;
+    public string CommitMessage { get; set; } = string.Empty;
+    public string PublishedAt { get; set; } = string.Empty;
+    public string WindowsSetupUrl { get; set; } = string.Empty;
+    public string WindowsHostUrl { get; set; } = string.Empty;
+    public string WindowsSha256 { get; set; } = string.Empty;
+    public string IosIpaUrl { get; set; } = string.Empty;
+    public string IosManifestUrl { get; set; } = string.Empty;
+    public string ReleaseHtmlUrl { get; set; } = string.Empty;
+}
+
+public sealed class UpdateStatusResponse
+{
+    public string CurrentVersion { get; set; } = AppVersionInfo.CurrentVersion;
+    public string CurrentCommitSha { get; set; } = AppVersionInfo.CommitSha;
+    public bool UpdateAvailable { get; set; }
+    public bool IsDownloading { get; set; }
+    public int DownloadPercent { get; set; }
+    public bool IsBuildingOnGitHub { get; set; }
+    public string? StatusMessage { get; set; }
+    public RemoteVersionManifest? Latest { get; set; }
 }
 
 public sealed class WsIncomingMessage
 {
     public string Type { get; set; } = string.Empty;
+    public long? Seq { get; set; }
+    public string? DeviceId { get; set; }
     public string? SessionId { get; set; }
     public string? TurnId { get; set; }
     public string? Engine { get; set; }

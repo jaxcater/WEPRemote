@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MainShellView: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject private var updateManager = UpdateManager.shared
 
     var body: some View {
         NavigationStack {
@@ -10,6 +11,9 @@ struct MainShellView: View {
 
                 VStack(spacing: 0) {
                     topStudioBar
+                    if let upd = updateManager.availableUpdate {
+                        updateAvailableBanner(upd)
+                    }
                     Divider().background(AgyTheme.borderSubtle)
 
                     Group {
@@ -79,6 +83,46 @@ struct MainShellView: View {
             SettingsView()
                 .environmentObject(appState)
                 .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $updateManager.showUpdateSheet) {
+            UpdateSheetView()
+                .environmentObject(appState)
+                .preferredColorScheme(.dark)
+        }
+    }
+
+    private func updateAvailableBanner(_ manifest: RemoteVersionManifest) -> some View {
+        Button {
+            updateManager.showUpdateSheet = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(AgyTheme.accentCyan)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Có bản WEP v\(manifest.version) mới trên GitHub")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AgyTheme.textPrimary)
+                        .lineLimit(1)
+                    if let msg = manifest.commitMessage, !msg.isEmpty {
+                        Text(msg)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(AgyTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                Text("Cập nhật")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(AgyTheme.accentIndigo)
+                    .cornerRadius(8)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(AgyTheme.accentIndigo.opacity(0.18))
         }
     }
 

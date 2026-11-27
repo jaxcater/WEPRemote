@@ -1,0 +1,167 @@
+<Window x:Class="WEP.Setup.SetupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="WEP Studio Host — Bộ Cài Đặt &amp; Cấu Hình Windows"
+        Icon="pack://application:,,,/Assets/wep.ico"
+        Width="780" Height="640" MinWidth="740" MinHeight="600"
+        Background="#090B10"
+        Foreground="#F3F4F6"
+        WindowStartupLocation="CenterScreen">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="74"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="72"/>
+        </Grid.RowDefinitions>
+
+        <!-- Installer Header -->
+        <Border Grid.Row="0" Background="#10141E" BorderBrush="#23293B" BorderThickness="0,0,0,1" Padding="24,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Image Source="pack://application:,,,/Assets/wep.ico" Width="40" Height="40" Margin="0,0,14,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Cài Đặt WEP Studio Host" FontSize="17" FontWeight="Bold" Foreground="#F9FAFB"/>
+                        <Border Background="#1E2538" CornerRadius="6" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="InstallerVersionText" Text="v2.2.0" FontSize="11" FontWeight="SemiBold" Foreground="#38BDF8"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Text="Cài đặt trực tiếp lên Windows • Cấu hình 1:1 Hard-Lock • Tự khởi động &amp; tự cập nhật GitHub"
+                               FontSize="12" Foreground="#9CA3AF" Margin="0,3,0,0"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Scrollable Configuration Wizard Body -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="24,18">
+            <StackPanel>
+                <!-- Install Location -->
+                <Border Background="#10141E" BorderBrush="#23293B" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="1. THƯ MỤC CÀI ĐẶT TRÊN MÁY" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="InstallDirBox" Style="{StaticResource DarkTextBox}" FontFamily="Consolas"/>
+                            <Button Grid.Column="1" Content="Chọn thư mục..." Style="{StaticResource SecondaryBtn}" Margin="8,0,0,0" Click="BrowseInstallDir_Click"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Windows Integration & Startup -->
+                <Border Background="#10141E" BorderBrush="#23293B" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="2. TÍCH HỢP WINDOWS &amp; KHỞI ĐỘNG TỰ ĐỘNG" FontSize="11" FontWeight="Bold" Foreground="#6366F1" Margin="0,0,0,8"/>
+                        <CheckBox x:Name="AutoStartCheck" IsChecked="True"
+                                  Content="Khởi động cùng Windows (Tự chạy ngầm trong System Tray khi bật máy)"
+                                  Foreground="#F3F4F6" FontSize="12.5" FontWeight="SemiBold" Margin="0,4"/>
+                        <CheckBox x:Name="DesktopShortcutCheck" IsChecked="True"
+                                  Content="Tạo biểu tượng WEP Studio Host ngoài Desktop"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                        <CheckBox x:Name="StartMenuCheck" IsChecked="True"
+                                  Content="Thêm vào Start Menu &amp; danh sách Apps đã cài trên Windows"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                        <CheckBox x:Name="FirewallCheck" IsChecked="True"
+                                  Content="Tự động mở Windows Firewall cho cổng LAN (điện thoại ở nhà kết nối cực nhanh)"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Host & Connection Config -->
+                <Border Background="#10141E" BorderBrush="#23293B" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="3. CẤU HÌNH WEP HOST &amp; KHÓA CỨNG 1:1" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,10"/>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="14"/>
+                                <ColumnDefinition Width="130"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Tên máy tính hiển thị trên iPhone" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                                <TextBox x:Name="DeviceNameBox" Style="{StaticResource DarkTextBox}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Cổng Gateway" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                                <TextBox x:Name="PortBox" Style="{StaticResource DarkTextBox}" Text="8420"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock Text="Thư mục Workspace mặc định" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="WorkspaceBox" Style="{StaticResource DarkTextBox}"/>
+                            <Button Grid.Column="1" Content="Browse..." Style="{StaticResource SecondaryBtn}" Margin="8,0,0,0" Click="BrowseWorkspace_Click"/>
+                        </Grid>
+
+                        <TextBlock Text="Chế độ đường truyền từ xa (4G / 5G đi xa)" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                        <ComboBox x:Name="TunnelModeCombo" Margin="0,0,0,8" Padding="8,6" SelectionChanged="TunnelModeCombo_SelectionChanged">
+                            <ComboBoxItem Content="Cloudflare Quick Tunnel 24/7 (Miễn phí, tự động phục hồi)" Tag="quick"/>
+                            <ComboBoxItem Content="Cloudflare Named Tunnel (Domain cố định của bạn)" Tag="named"/>
+                            <ComboBoxItem Content="Chỉ dùng LAN / Tailscale trực tiếp" Tag="off"/>
+                        </ComboBox>
+
+                        <StackPanel x:Name="NamedTunnelPanel" Visibility="Collapsed" Margin="0,4,0,8">
+                            <TextBlock Text="Cloudflare Named Tunnel Token" FontSize="11" Foreground="#9CA3AF" Margin="0,0,0,3"/>
+                            <TextBox x:Name="CfTokenBox" Style="{StaticResource DarkTextBox}" Margin="0,0,0,8"/>
+                            <TextBlock Text="Custom Public Domain (VD: https://wep.yourdomain.com)" FontSize="11" Foreground="#9CA3AF" Margin="0,0,0,3"/>
+                            <TextBox x:Name="CustomDomainBox" Style="{StaticResource DarkTextBox}"/>
+                        </StackPanel>
+
+                        <CheckBox x:Name="HardLockCheck" IsChecked="True"
+                                  Content="Khóa cứng 1-1 với chiếc iPhone đầu tiên quét mã QR (bảo mật tuyệt đối)"
+                                  Foreground="#4ADE80" FontSize="12.5" FontWeight="SemiBold" Margin="0,6,0,4"/>
+                        <CheckBox x:Name="KeepAwakeCheck" IsChecked="True"
+                                  Content="Giữ PC luôn thức 24/7 (chống Sleep &amp; ngắt Wi-Fi/Ethernet khi đi xa)"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                        <CheckBox x:Name="StartTunnelCheck" IsChecked="True"
+                                  Content="Tự động bật Cloudflare Tunnel ngay khi khởi chạy"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                        <CheckBox x:Name="TrayCloseCheck" IsChecked="True"
+                                  Content="Thu nhỏ xuống System Tray khi bấm nút X (không tắt ngầm)"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                        <CheckBox x:Name="SkipPermCheck" IsChecked="True"
+                                  Content="Tự động duyệt lệnh AI Agent (Antigravity / Codex) từ xa"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                        <CheckBox x:Name="AutoUpdateCheck" IsChecked="True"
+                                  Content="Tự động thông báo &amp; cập nhật bản mới nhất khi có push lên GitHub"
+                                  Foreground="#D1D5DB" FontSize="12.5" Margin="0,4"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer Progress & Action Bar -->
+        <Border Grid.Row="2" Background="#10141E" BorderBrush="#23293B" BorderThickness="0,1,0,0" Padding="24,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel VerticalAlignment="Center" Margin="0,0,18,0">
+                    <TextBlock x:Name="StatusText" Text="Sẵn sàng cài đặt WEP Studio Host lên máy tính." FontSize="12" Foreground="#D1D5DB"/>
+                    <ProgressBar x:Name="InstallProgressBar" Height="6" Minimum="0" Maximum="100" Value="0"
+                                 Foreground="#38BDF8" Background="#1B2130" BorderThickness="0"
+                                 Margin="0,6,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Hủy" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,0" Click="Cancel_Click"/>
+                    <Button x:Name="InstallBtn" Content="Cài Đặt &amp; Khởi Chạy Ngay" Style="{StaticResource PrimaryBtn}" Click="Install_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

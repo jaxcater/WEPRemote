@@ -1,13 +1,15 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using WEP.Host.Models;
 
 namespace WEP.Host.Services;
 
-public sealed class ConfigService
+public sealed class ConfigService : IDisposable
 {
     private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AppRegistryName = "WEPHost";
@@ -18,10 +20,15 @@ public sealed class ConfigService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private readonly object _saveLock = new();
+    private IntPtr _powerRequestHandle = IntPtr.Zero;
+    private DispatcherTimer? _keepAwakeTimer;
+
     public string AppDataFolder { get; }
     public string ConfigFilePath { get; }
     public string SessionsFolder { get; }
     public string BinFolder { get; }
+    public string UpdatesFolder { get; }
 
     public HostConfig Current { get; private set; } = new();
 
@@ -36,11 +43,15 @@ public sealed class ConfigService
         BinFolder = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "WEP", "bin");
+        UpdatesFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "WEP", "updates");
         ConfigFilePath = Path.Combine(AppDataFolder, "config.json");
 
         Directory.CreateDirectory(AppDataFolder);
         Directory.CreateDirectory(SessionsFolder);
         Directory.CreateDirectory(BinFolder);
+        Directory.CreateDirectory(UpdatesFolder);
 
         Load();
     }
@@ -65,6 +76,25 @@ public sealed class ConfigService
         }
 
         var changed = false;
+        if (string.IsNullOrWhiteSpace(Current.HostId))
+        {
+            Current.HostId = GenerateHex(12);
+            changed = true;
+        }
+
+        if (string.IsNullOrWhiteSpace(Current.RendezvousTopic))
+        {
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes("wep-host-topic-v1:" + Current.HostId));
+            Current.RendezvousTopic = "wep-rvz-" + Convert.ToHexString(hash)[..24].ToLowerInvariant();
+            changed = true;
+        }
+
+        if (string.IsNullOrWhiteSpace(Current.RendezvousSecret))
+        {
+            Current.RendezvousSecret = GenerateHex(32);
+            changed = true;
+        }
+
         if (string.IsNullOrWhiteSpace(Current.AuthToken))
         {
             Current.AuthToken = GenerateToken();
@@ -124,9 +154,48 @@ public sealed class ConfigService
 
     public void Save()
     {
-        var json = JsonSerializer.Serialize(Current, JsonOptions);
-        File.WriteAllText(ConfigFilePath, json);
+        lock (_saveLock)
+        {
+            var json = JsonSerializer.Serialize(Current, JsonOptions);
+            File.WriteAllText(ConfigFilePath, json);
+        }
         ConfigChanged?.Invoke(Current);
+    }
+
+    public string BindDevice(string deviceId, string deviceName)
+    {
+        lock (_saveLock)
+        {
+            Current.BoundDeviceId = deviceId.Trim();
+            Current.BoundDeviceName = string.IsNullOrWhiteSpace(deviceName) ? "iPhone" : deviceName.Trim();
+            if (string.IsNullOrWhiteSpace(Current.BoundDeviceSecret))
+            {
+                Current.BoundDeviceSecret = GenerateDeviceSecret();
+            }
+            Current.BoundAt = DateTimeOffset.UtcNow;
+            if (string.IsNullOrWhiteSpace(Current.RendezvousSecret))
+            {
+                Current.RendezvousSecret = GenerateHex(32);
+            }
+        }
+        Save();
+        return Current.BoundDeviceSecret;
+    }
+
+    public void UnbindDevice(bool rotateToken = false)
+    {
+        lock (_saveLock)
+        {
+            Current.BoundDeviceId = string.Empty;
+            Current.BoundDeviceName = string.Empty;
+            Current.BoundDeviceSecret = string.Empty;
+            Current.BoundAt = null;
+            if (rotateToken)
+            {
+                Current.AuthToken = GenerateToken();
+            }
+        }
+        Save();
     }
 
     public string RotateToken()
@@ -155,8 +224,64 @@ public sealed class ConfigService
         try
         {
             SetThreadExecutionState(enabled
-                ? EXECUTION_STATE.ES_CONTINUOUS | EXECUTION_STATE.ES_SYSTEM_REQUIRED
+                ? EXECUTION_STATE.ES_CONTINUOUS | EXECUTION_STATE.ES_SYSTEM_REQUIRED | EXECUTION_STATE.ES_AWAYMODE_REQUIRED
                 : EXECUTION_STATE.ES_CONTINUOUS);
+
+            if (enabled)
+            {
+                if (_powerRequestHandle == IntPtr.Zero)
+                {
+                    var ctx = new POWER_REQUEST_CONTEXT
+                    {
+                        Version = 0, // POWER_REQUEST_CONTEXT_VERSION
+                        Flags = 0x00000001, // POWER_REQUEST_CONTEXT_SIMPLE_STRING
+                        SimpleReasonString = "WEP Studio Host 24/7 Remote Gateway"
+                    };
+                    _powerRequestHandle = PowerCreateRequest(ref ctx);
+                }
+
+                if (_powerRequestHandle != IntPtr.Zero)
+                {
+                    PowerSetRequest(_powerRequestHandle, PowerRequestType.PowerRequestSystemRequired);
+                    PowerSetRequest(_powerRequestHandle, PowerRequestType.PowerRequestExecutionRequired);
+                }
+
+                var appDisp = System.Windows.Application.Current?.Dispatcher;
+                if (appDisp != null)
+                {
+                    appDisp.InvokeAsync(() =>
+                    {
+                        if (_keepAwakeTimer == null)
+                        {
+                            _keepAwakeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
+                            _keepAwakeTimer.Tick += (_, _) =>
+                            {
+                                try
+                                {
+                                    if (Current.KeepAwake)
+                                    {
+                                        SetThreadExecutionState(
+                                            EXECUTION_STATE.ES_CONTINUOUS |
+                                            EXECUTION_STATE.ES_SYSTEM_REQUIRED |
+                                            EXECUTION_STATE.ES_AWAYMODE_REQUIRED);
+                                    }
+                                }
+                                catch { }
+                            };
+                        }
+                        _keepAwakeTimer.Start();
+                    });
+                }
+            }
+            else
+            {
+                _keepAwakeTimer?.Stop();
+                if (_powerRequestHandle != IntPtr.Zero)
+                {
+                    PowerClearRequest(_powerRequestHandle, PowerRequestType.PowerRequestSystemRequired);
+                    PowerClearRequest(_powerRequestHandle, PowerRequestType.PowerRequestExecutionRequired);
+                }
+            }
         }
         catch { }
     }
@@ -166,19 +291,31 @@ public sealed class ConfigService
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, writable: true);
-            if (key == null) return;
-
-            if (enabled)
+            if (key != null)
             {
-                var exePath = Environment.ProcessPath;
-                if (!string.IsNullOrWhiteSpace(exePath))
+                if (enabled)
                 {
-                    key.SetValue(AppRegistryName, $"\"{exePath}\" --minimized");
+                    var exePath = Environment.ProcessPath;
+                    if (!string.IsNullOrWhiteSpace(exePath))
+                    {
+                        key.SetValue(AppRegistryName, $"\"{exePath}\" --minimized");
+                    }
+                }
+                else
+                {
+                    key.DeleteValue(AppRegistryName, throwOnMissingValue: false);
                 }
             }
-            else
+
+            if (!enabled)
             {
-                key.DeleteValue(AppRegistryName, throwOnMissingValue: false);
+                var startupLnk = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                    "WEP Host.lnk");
+                if (File.Exists(startupLnk))
+                {
+                    File.Delete(startupLnk);
+                }
             }
         }
         catch { }
@@ -251,13 +388,71 @@ public sealed class ConfigService
         return "wep_" + Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
+    private static string GenerateDeviceSecret()
+    {
+        var bytes = RandomNumberGenerator.GetBytes(32);
+        return "wepdev_" + Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    private static string GenerateHex(int byteLength)
+    {
+        return Convert.ToHexString(RandomNumberGenerator.GetBytes(byteLength)).ToLowerInvariant();
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            _keepAwakeTimer?.Stop();
+            if (_powerRequestHandle != IntPtr.Zero)
+            {
+                PowerClearRequest(_powerRequestHandle, PowerRequestType.PowerRequestSystemRequired);
+                PowerClearRequest(_powerRequestHandle, PowerRequestType.PowerRequestExecutionRequired);
+                CloseHandle(_powerRequestHandle);
+                _powerRequestHandle = IntPtr.Zero;
+            }
+            SetThreadExecutionState(EXECUTION_STATE.ES_CONTINUOUS);
+        }
+        catch { }
+    }
+
     [Flags]
     private enum EXECUTION_STATE : uint
     {
         ES_CONTINUOUS = 0x80000000,
-        ES_SYSTEM_REQUIRED = 0x00000001
+        ES_SYSTEM_REQUIRED = 0x00000001,
+        ES_AWAYMODE_REQUIRED = 0x00000040
+    }
+
+    private enum PowerRequestType
+    {
+        PowerRequestDisplayRequired = 0,
+        PowerRequestSystemRequired = 1,
+        PowerRequestAwayModeRequired = 2,
+        PowerRequestExecutionRequired = 3
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct POWER_REQUEST_CONTEXT
+    {
+        public uint Version;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string SimpleReasonString;
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern EXECUTION_STATE SetThreadExecutionState(EXECUTION_STATE esFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr PowerCreateRequest(ref POWER_REQUEST_CONTEXT Context);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PowerSetRequest(IntPtr PowerRequest, PowerRequestType RequestType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PowerClearRequest(IntPtr PowerRequest, PowerRequestType RequestType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 }

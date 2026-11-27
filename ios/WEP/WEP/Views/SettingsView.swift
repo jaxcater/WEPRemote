@@ -4,11 +4,57 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject private var notifications = NotificationManager.shared
+    @ObservedObject private var updateManager = UpdateManager.shared
     @Environment(\.dismiss) var dismiss
+
+    @State private var showUnpairAlert = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("App Updates (GitHub)") {
+                    LabeledContent("WEP iPhone Version", value: "v\(updateManager.currentVersion)")
+                    if let hostVer = appState.hostInfo?.version {
+                        LabeledContent("WEP Host (PC)", value: "v\(hostVer)")
+                    }
+                    if let upd = updateManager.availableUpdate {
+                        HStack {
+                            Image(systemName: "sparkles")
+                                .foregroundColor(AgyTheme.accentCyan)
+                            Text("Bản mới v\(upd.version) đã sẵn sàng!")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(AgyTheme.accentCyan)
+                        }
+                        Button("Cập Nhật Ngay Lên v\(upd.version)") {
+                            dismiss()
+                            updateManager.showUpdateSheet = true
+                        }
+                        .foregroundColor(AgyTheme.success)
+                    } else if !updateManager.statusMessage.isEmpty {
+                        Text(updateManager.statusMessage)
+                            .font(.system(size: 12))
+                            .foregroundColor(AgyTheme.textSecondary)
+                    }
+
+                    Button {
+                        Task { await updateManager.checkForUpdates(includeCommitCheck: true) }
+                    } label: {
+                        HStack {
+                            Text("Kiểm tra bản Update trên GitHub")
+                            Spacer()
+                            if updateManager.isChecking {
+                                ProgressView()
+                            }
+                        }
+                    }
+
+                    Button("Mở Trung Tâm Cập Nhật (iPhone & PC)") {
+                        dismiss()
+                        updateManager.showUpdateSheet = true
+                    }
+                }
+                .listRowBackground(AgyTheme.bgCard)
+
                 Section("Background & Notifications") {
                     Toggle("Allow Background Execution", isOn: $appState.backgroundExecutionEnabled)
                     Toggle("Notify When Task Completes", isOn: $appState.notifyOnTaskCompleted)
@@ -73,14 +119,19 @@ struct SettingsView: View {
                 }
                 .listRowBackground(AgyTheme.bgCard)
 
-                Section("Active Windows Host") {
+                Section("1:1 Hard-Locked Windows Host") {
                     LabeledContent("Host Name", value: appState.hostInfo?.deviceName ?? appState.activeProfile?.name ?? "None")
+                    LabeledContent("1:1 Lock Status", value: (appState.activeProfile?.isHardLocked == true || appState.hostInfo?.hardLocked == true) ? "Locked 1:1" : "Standard")
+                    LabeledContent("iPhone Device ID", value: String(appState.deviceIdentity.deviceId.prefix(12)))
                     LabeledContent("Route", value: appState.connectionRoute)
                     LabeledContent("Antigravity CLI", value: (appState.hostInfo?.agyInstalled ?? false) ? "Ready" : "Unavailable")
                     LabeledContent("Codex CLI", value: (appState.hostInfo?.codexInstalled ?? false) ? "Ready" : "Unavailable")
                     LabeledContent("Cursor Live", value: (appState.cursorLive?.isCursorRunning ?? false) ? "Running (\(appState.cursorLive?.processCount ?? 0))" : "Idle")
                     if let tunnel = appState.hostInfo?.tunnelUrl ?? appState.activeProfile?.tunnelUrl, !tunnel.isEmpty {
                         LabeledContent("Tunnel", value: tunnel)
+                    }
+                    if let ts = appState.hostInfo?.tailscaleUrl ?? appState.activeProfile?.tailscaleUrl, !ts.isEmpty {
+                        LabeledContent("Tailscale", value: ts)
                     }
                     if let lan = appState.hostInfo?.lanUrl ?? appState.activeProfile?.lanUrl, !lan.isEmpty {
                         LabeledContent("LAN", value: lan)
@@ -92,9 +143,14 @@ struct SettingsView: View {
                     Button("Refresh Host Info & Models") {
                         Task { await appState.refreshHostData() }
                     }
-                    Button("Pair / Switch Host") {
+                    Button("Xem / Chỉnh Pairing & Route") {
                         dismiss()
                         appState.showPairingSheet = true
+                    }
+                    if appState.activeProfile != nil {
+                        Button("Mở Khóa & Gỡ Liên Kết PC Này", role: .destructive) {
+                            showUnpairAlert = true
+                        }
                     }
                 }
                 .listRowBackground(AgyTheme.bgCard)
@@ -107,6 +163,15 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .alert("Gỡ khóa cứng 1:1?", isPresented: $showUnpairAlert) {
+                Button("Hủy", role: .cancel) {}
+                Button("Gỡ liên kết", role: .destructive) {
+                    dismiss()
+                    appState.unpairHardLockedHost()
+                }
+            } message: {
+                Text("App trên iPhone sẽ ngắt khóa cứng với PC hiện tại và quay lại màn hình quét QR.")
             }
         }
     }

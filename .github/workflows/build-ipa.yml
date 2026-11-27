@@ -1,4 +1,4 @@
-name: Build WEP iOS IPA & Windows Host
+name: Build WEP iOS IPA & Windows Setup
 
 on:
   push:
@@ -31,12 +31,18 @@ jobs:
       - name: Build WEP.app (Release, iphoneos, unsigned)
         working-directory: ios/WEP
         run: |
+          VERSION="2.2.${{ github.run_number }}"
+          BUILD_NUM="${{ github.run_number }}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
           xcodebuild \
             -project WEP.xcodeproj \
             -scheme WEP \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            WEP_COMMIT_SHA="$SHORT_SHA" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -60,7 +66,7 @@ jobs:
           retention-days: 90
 
   build-windows-host:
-    name: Build WEP.Host.exe (Windows .NET 9)
+    name: Build WEPHOST_SETUP.exe & WEP.Host.exe (Windows .NET 9)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -71,44 +77,125 @@ jobs:
         with:
           dotnet-version: "9.0.x"
 
-      - name: Publish Single-File WEP.Host.exe
-        run: dotnet publish windows/WEP.Host/WEP.Host.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/WEP.Host
+      - name: Build WEPHOST_SETUP.exe & WEP.Host.exe
+        shell: pwsh
+        run: |
+          $ver = "2.2.${{ github.run_number }}"
+          $sha = (git rev-parse --short HEAD).Trim()
+          ./windows/build-setup.ps1 -Version $ver -CommitSha $sha
 
-      - name: Upload WEP.Host Artifact
+      - name: Upload Windows Setup & Host Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: WEP-Host-win-x64
-          path: dist/WEP.Host/WEP.Host.exe
+          name: WEP-Windows-Setup
+          path: |
+            dist/setup/WEPHOST_SETUP.exe
+            dist/host/WEP.Host.exe
           retention-days: 90
 
   publish-release:
-    name: Publish Latest Release Assets
+    name: Publish Latest Release Assets & Auto-Update Manifest
     needs: [ build-ios-ipa, build-windows-host ]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository (commit metadata)
+        uses: actions/checkout@v4
+
       - name: Download WEP.ipa
         uses: actions/download-artifact@v4
         with:
           name: WEP-ipa
           path: release_assets
 
-      - name: Download WEP.Host.exe
+      - name: Download Windows Setup & Host
         uses: actions/download-artifact@v4
         with:
-          name: WEP-Host-win-x64
+          name: WEP-Windows-Setup
           path: release_assets
+
+      - name: Flatten & Generate version.json + manifest.plist
+        run: |
+          mkdir -p final_assets
+          find release_assets -type f \( -name "WEP.ipa" -o -name "WEPHOST_SETUP.exe" -o -name "WEP.Host.exe" \) -exec cp {} final_assets/ \;
+          ls -lh final_assets
+
+          VERSION="2.2.${{ github.run_number }}"
+          BUILD_NUM="${{ github.run_number }}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          WIN_SHA256="$(sha256sum final_assets/WEPHOST_SETUP.exe | awk '{print $1}')"
+
+          python3 - "$VERSION" "$BUILD_NUM" "$SHORT_SHA" "$COMMIT_MSG" "$PUBLISHED_AT" "$WIN_SHA256" << 'PYEOF'
+          import json, sys
+          version, build_num, sha, msg, pub, win_sha = sys.argv[1:7]
+          base = "https://github.com/jaxcater/WEPRemote/releases/download/latest"
+          manifest = {
+              "version": version,
+              "buildNumber": int(build_num),
+              "commitSha": sha,
+              "commitMessage": msg,
+              "publishedAt": pub,
+              "windowsSetupUrl": f"{base}/WEPHOST_SETUP.exe",
+              "windowsHostUrl": f"{base}/WEP.Host.exe",
+              "windowsSha256": win_sha,
+              "iosIpaUrl": f"{base}/WEP.ipa",
+              "iosManifestUrl": f"{base}/manifest.plist",
+              "releaseHtmlUrl": "https://github.com/jaxcater/WEPRemote/releases/tag/latest"
+          }
+          with open("final_assets/version.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+          cat > final_assets/manifest.plist << EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>assets</key>
+                <array>
+                  <dict>
+                    <key>kind</key>
+                    <string>software-package</string>
+                    <key>url</key>
+                    <string>https://github.com/jaxcater/WEPRemote/releases/download/latest/WEP.ipa</string>
+                  </dict>
+                </array>
+                <key>metadata</key>
+                <dict>
+                  <key>bundle-identifier</key>
+                  <string>com.wep.remote.ios</string>
+                  <key>bundle-version</key>
+                  <string>${VERSION}</string>
+                  <key>kind</key>
+                  <string>software</string>
+                  <key>title</key>
+                  <string>WEP Remote</string>
+                </dict>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
 
       - name: Publish to GitHub Release (latest)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: WEP Latest Release (iOS IPA + Windows Host)
+          name: WEP Latest Release (WEPHOST_SETUP.exe + WEP.ipa)
           body: |
-            - **WEP.ipa**: Unsigned/ad-hoc iOS 17+ app (install via Sideloadly / AltStore / SideStore / TrollStore).
-            - **WEP.Host.exe**: Windows 10/11 gateway & Cloudflare Tunnel manager (requires .NET 9 Desktop Runtime).
+            - **WEPHOST_SETUP.exe**: Windows 10/11 installer & configuration wizard (installs WEP Studio Host, startup option, shortcuts, and silent auto-updates; requires .NET 9 Desktop Runtime).
+            - **WEP.ipa**: Unsigned/ad-hoc iOS 17+ app (install/update via SideStore / AltStore / TrollStore / Sideloadly).
+            - **version.json**: Live auto-update manifest checked by both Windows Host and iOS app.
           files: |
-            release_assets/WEP.ipa
-            release_assets/WEP.Host.exe
+            final_assets/WEPHOST_SETUP.exe
+            final_assets/WEP.Host.exe
+            final_assets/WEP.ipa
+            final_assets/version.json
+            final_assets/manifest.plist
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

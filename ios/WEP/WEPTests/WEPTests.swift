@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import WEP
 
@@ -5,19 +6,55 @@ final class WEPTests: XCTestCase {
     func testHostProfileDecodesPairingPayload() throws {
         let json = """
         {
+          "hostId": "a1b2c3d4e5f6",
           "name": "HOME-RIG",
           "tunnelUrl": "https://demo-wep.trycloudflare.com",
           "lanUrl": "http://192.168.1.50:8420",
+          "tailscaleUrl": "http://100.88.10.2:8420",
+          "lanUrls": ["http://192.168.1.50:8420"],
           "token": "wep_123456",
-          "version": "2.0.0"
+          "rendezvousTopic": "wep-rvz-test123",
+          "rendezvousSecret": "secret-hex-value",
+          "hardLocked": true,
+          "version": "2.2.0"
         }
         """.data(using: .utf8)!
 
         let decoded = try JSONDecoder().decode(HostProfile.self, from: json)
+        XCTAssertEqual(decoded.hostId, "a1b2c3d4e5f6")
         XCTAssertEqual(decoded.name, "HOME-RIG")
         XCTAssertEqual(decoded.tunnelUrl, "https://demo-wep.trycloudflare.com")
         XCTAssertEqual(decoded.lanUrl, "http://192.168.1.50:8420")
+        XCTAssertEqual(decoded.tailscaleUrl, "http://100.88.10.2:8420")
+        XCTAssertEqual(decoded.rendezvousTopic, "wep-rvz-test123")
         XCTAssertEqual(decoded.token, "wep_123456")
+    }
+
+    func testDecryptRendezvousEnvelopeRoundTrip() throws {
+        let secret = "0123456789abcdef0123456789abcdef"
+        let json = """
+        {"hostId":"pc-1","name":"HOME","tunnelUrl":"https://fresh.trycloudflare.com","lanUrl":"http://192.168.1.10:8420","tailscaleUrl":"http://100.64.0.10:8420","ts":1700000000}
+        """
+        let keyHash = SHA256.hash(data: Data(("wep-rvz-key-v1:" + secret).utf8))
+        let key = SymmetricKey(data: keyHash)
+        let sealed = try AES.GCM.seal(Data(json.utf8), using: key)
+        let combined = sealed.combined!
+        let envelope = "WEP1:" + combined.base64EncodedString()
+
+        let decoded = WEPClient.decryptRendezvousEnvelope(envelope, secret: secret)
+        XCTAssertNotNil(decoded)
+        XCTAssertEqual(decoded?.hostId, "pc-1")
+        XCTAssertEqual(decoded?.tunnelUrl, "https://fresh.trycloudflare.com")
+        XCTAssertEqual(decoded?.lanUrl, "http://192.168.1.10:8420")
+        XCTAssertEqual(decoded?.tailscaleUrl, "http://100.64.0.10:8420")
+    }
+
+    func testUpdateVersionComparison() {
+        XCTAssertTrue(UpdateManager.isRemoteVersionNewer(remoteVersion: "2.2.15", remoteBuild: 15, currentVersion: "2.2.0", currentBuild: 2))
+        XCTAssertTrue(UpdateManager.isRemoteVersionNewer(remoteVersion: "2.3.0", remoteBuild: 1, currentVersion: "2.2.99", currentBuild: 99))
+        XCTAssertTrue(UpdateManager.isRemoteVersionNewer(remoteVersion: "2.2.0", remoteBuild: 5, currentVersion: "2.2.0", currentBuild: 2))
+        XCTAssertFalse(UpdateManager.isRemoteVersionNewer(remoteVersion: "2.2.0", remoteBuild: 2, currentVersion: "2.2.0", currentBuild: 2))
+        XCTAssertFalse(UpdateManager.isRemoteVersionNewer(remoteVersion: "2.1.9", remoteBuild: 99, currentVersion: "2.2.0", currentBuild: 2))
     }
 
     func testAiModelOptionSeparatesEfforts() throws {

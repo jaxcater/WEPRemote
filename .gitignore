@@ -1,6 +1,7 @@
 # Windows / .NET
 windows/**/bin/
 windows/**/obj/
+windows/WEP.Setup/Payload/
 dist/
 *.user
 *.suo

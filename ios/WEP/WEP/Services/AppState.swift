@@ -121,6 +121,11 @@ final class AppState: ObservableObject {
     }
     @Published var pendingOfflinePrompts: [PendingPromptItem] = []
     @Published var isAppInBackground = false
+    @Published var hostUpdateStatus: HostUpdateStatusResponse?
+    @Published var isUpdatingHost = false
+    @Published var remoteUpdateFeedback: String?
+
+    var deviceIdentity: DeviceIdentity { client.deviceIdentity }
 
     private var turnSnapshots: [String: TurnStateSnapshot] = [:]
     private var notifiedCompletedTurnIds: Set<String> = []
@@ -160,11 +165,16 @@ final class AppState: ObservableObject {
         activeSession?.isRunning == true
     }
 
-    init() {
+        init() {
         loadPreferencesAndSnapshots()
         loadProfiles()
         wireWebSocketEvents()
         wireNotificationsAndBackground()
+        UpdateManager.shared.startPeriodicChecks()
+
+        Task {
+            await UpdateManager.shared.checkForUpdates(includeCommitCheck: false)
+        }
 
         if let profile = activeProfile {
             Task { await connect(to: profile) }
@@ -232,6 +242,9 @@ final class AppState: ObservableObject {
                 await self.approveDecisionAndContinue(sessionId: sessionId)
             }
         }
+        nm.onTapUpdateNotification = {
+            UpdateManager.shared.showUpdateSheet = true
+        }
         nm.shouldPresentForegroundBanner = { [weak self] sessionId in
             guard let self else { return true }
             if self.isAppInBackground { return true }
@@ -261,6 +274,26 @@ final class AppState: ObservableObject {
                 self?.handleWsEvent(type: type, payload: payload)
             }
         }
+
+        client.onProfileDiscoveredUpdate = { [weak self] updated in
+            Task { @MainActor in
+                self?.persistUpdatedActiveProfile(updated)
+            }
+        }
+    }
+
+    private func persistUpdatedActiveProfile(_ updated: HostProfile) {
+        if let idx = profiles.firstIndex(where: {
+            $0.id == updated.id ||
+            (!($0.hostId ?? "").isEmpty && $0.hostId == updated.hostId) ||
+            $0.token == updated.token
+        }) {
+            profiles[idx] = updated
+        } else {
+            profiles.insert(updated, at: 0)
+        }
+        activeProfile = updated
+        saveProfiles()
     }
 
     func selectEngine(_ engine: AgentEngine) {
@@ -295,8 +328,24 @@ final class AppState: ObservableObject {
             profiles = decoded
         }
 
-        let activeId = UserDefaults.standard.string(forKey: activeProfileIdKey)
-        activeProfile = profiles.first(where: { $0.id == activeId }) ?? profiles.first
+        if let keychainProfile = KeychainStore.loadBoundProfile() {
+            if let idx = profiles.firstIndex(where: {
+                $0.id == keychainProfile.id ||
+                (!($0.hostId ?? "").isEmpty && $0.hostId == keychainProfile.hostId) ||
+                $0.token == keychainProfile.token
+            }) {
+                profiles[idx] = keychainProfile
+            } else {
+                profiles.insert(keychainProfile, at: 0)
+            }
+            activeProfile = keychainProfile
+        } else {
+            let activeId = UserDefaults.standard.string(forKey: activeProfileIdKey)
+            activeProfile = profiles.first(where: { $0.id == activeId }) ?? profiles.first
+            if let activeProfile {
+                KeychainStore.saveBoundProfile(activeProfile)
+            }
+        }
     }
 
     func saveProfiles() {
@@ -304,17 +353,54 @@ final class AppState: ObservableObject {
             UserDefaults.standard.set(data, forKey: profilesKey)
         }
         UserDefaults.standard.set(activeProfile?.id, forKey: activeProfileIdKey)
+        KeychainStore.saveBoundProfile(activeProfile)
     }
 
     func addOrUpdateAndConnect(profile: HostProfile) async {
-        if let idx = profiles.firstIndex(where: { $0.token == profile.token || $0.name == profile.name }) {
-            profiles[idx] = profile
-        } else {
-            profiles.insert(profile, at: 0)
+        isConnecting = true
+        connectionError = nil
+
+        var claimedProfile = profile
+        do {
+            let claim = try await client.claimPair(profile: profile)
+            claimedProfile.hostId = claim.hostId
+            claimedProfile.name = claim.hostName.isEmpty ? profile.name : claim.hostName
+            claimedProfile.deviceSecret = claim.deviceSecret
+            claimedProfile.rendezvousTopic = claim.rendezvousTopic ?? profile.rendezvousTopic
+            claimedProfile.rendezvousSecret = claim.rendezvousSecret ?? profile.rendezvousSecret
+            claimedProfile.isHardLocked = claim.hardLocked ?? true
+            if let t = claim.tunnelUrl, !t.isEmpty { claimedProfile.tunnelUrl = WEPClient.normalizeBaseURL(t, isTunnel: true) }
+            if let l = claim.lanUrl, !l.isEmpty { claimedProfile.lanUrl = WEPClient.normalizeBaseURL(l, isTunnel: false) }
+            if let ts = claim.tailscaleUrl, !ts.isEmpty { claimedProfile.tailscaleUrl = WEPClient.normalizeBaseURL(ts, isTunnel: false) }
+            if let list = claim.lanUrls, !list.isEmpty { claimedProfile.lanUrls = list }
+        } catch let err as WEPError {
+            if case .hardLocked(let msg) = err {
+                connectionError = msg
+                isConnected = false
+                isConnecting = false
+                return
+            }
+            // Fallback for older host builds without /api/pair/claim
+        } catch {
+            // Proceed to normal connect attempt so user sees exact connectivity error if unreachable
         }
-        activeProfile = profile
+
+        // 1:1 Hard-Lock: bind this app directly to this single PC profile
+        profiles = [claimedProfile]
+        activeProfile = claimedProfile
         saveProfiles()
-        await connect(to: profile)
+        await connect(to: claimedProfile)
+    }
+
+    func unpairHardLockedHost() {
+        client.disconnectWebSocket()
+        profiles.removeAll()
+        activeProfile = nil
+        hostInfo = nil
+        KeychainStore.saveBoundProfile(nil)
+        UserDefaults.standard.removeObject(forKey: profilesKey)
+        UserDefaults.standard.removeObject(forKey: activeProfileIdKey)
+        showPairingSheet = true
     }
 
     func removeProfile(_ profile: HostProfile) {
@@ -376,6 +462,11 @@ final class AppState: ObservableObject {
                 var updated = false
                 let freshTunnel = WEPClient.normalizeBaseURL(info.tunnelUrl, isTunnel: true)
                 let freshLan = WEPClient.normalizeBaseURL(info.lanUrl, isTunnel: false)
+                let freshTailscale = WEPClient.normalizeBaseURL(info.tailscaleUrl, isTunnel: false)
+                if let hid = info.hostId, !hid.isEmpty, hid != current.hostId {
+                    current.hostId = hid
+                    updated = true
+                }
                 if !freshTunnel.isEmpty, freshTunnel != current.tunnelUrl {
                     current.tunnelUrl = freshTunnel
                     updated = true
@@ -384,14 +475,26 @@ final class AppState: ObservableObject {
                     current.lanUrl = freshLan
                     updated = true
                 }
-                if updated {
-                    if let idx = profiles.firstIndex(where: { $0.id == current.id }) {
-                        profiles[idx] = current
-                    }
-                    activeProfile = current
-                    client.updateActiveProfile(current)
-                    saveProfiles()
+                if !freshTailscale.isEmpty, freshTailscale != current.tailscaleUrl {
+                    current.tailscaleUrl = freshTailscale
+                    updated = true
                 }
+                if let list = info.lanUrls, !list.isEmpty, list != current.lanUrls {
+                    current.lanUrls = list
+                    updated = true
+                }
+                if let locked = info.hardLocked, locked != current.isHardLocked {
+                    current.isHardLocked = locked
+                    updated = true
+                }
+                if updated {
+                    persistUpdatedActiveProfile(current)
+                    client.updateActiveProfile(current)
+                }
+            }
+
+            if let updStatus = try? await client.getUpdateStatus(check: false, token: token) {
+                self.hostUpdateStatus = updStatus
             }
 
             self.isConnected = true
@@ -447,16 +550,17 @@ final class AppState: ObservableObject {
     }
 
     func syncAfterForeground() async {
-        guard let profile = activeProfile else { return }
-        if !isConnected {
-            await connect(to: profile)
-        } else {
+        guard activeProfile != nil else { return }
+        await client.verifyOrReconnectOnWake()
+        if isConnected {
             await refreshHostData()
         }
         await flushPendingOfflinePrompts()
+        await UpdateManager.shared.checkIfNeeded(minInterval: 60)
     }
 
     func performBackgroundRefresh() async -> Bool {
+        _ = await UpdateManager.shared.checkIfNeeded(minInterval: 180)
         guard backgroundExecutionEnabled, let profile = activeProfile else {
             return false
         }
@@ -470,6 +574,32 @@ final class AppState: ObservableObject {
         } catch {
             return false
         }
+    }
+
+    func triggerHostSelfUpdateOnPc() async {
+        guard let token = activeProfile?.token else { return }
+        isUpdatingHost = true
+        remoteUpdateFeedback = nil
+        do {
+            let res = try await client.applyHostUpdate(token: token)
+            remoteUpdateFeedback = res.message ?? "WEP Host trên PC đang tự động cập nhật và khởi động lại..."
+        } catch {
+            remoteUpdateFeedback = error.localizedDescription
+        }
+        isUpdatingHost = false
+    }
+
+    func prepareIosUpdateOnPc() async {
+        guard let token = activeProfile?.token else { return }
+        isUpdatingHost = true
+        remoteUpdateFeedback = nil
+        do {
+            let res = try await client.prepareIosUpdateOnPc(token: token)
+            remoteUpdateFeedback = res.message ?? "Đã tải WEP.ipa và mở Sideloadly trên PC."
+        } catch {
+            remoteUpdateFeedback = error.localizedDescription
+        }
+        isUpdatingHost = false
     }
 
     private func applyLoadedSessions(_ loadedSessions: [SessionRecord], notifyChanges: Bool) {
@@ -906,11 +1036,21 @@ final class AppState: ObservableObject {
     }
 
     private func handleWsEvent(type: String, payload: [String: Any]) {
+        if type == "host.update_available" {
+            UpdateManager.shared.handleRemotePushFromHost(payload: payload)
+            return
+        }
+
         if type == "host.tunnel_updated" || type == "host.connected" {
             let freshTunnel = WEPClient.normalizeBaseURL(payload["tunnelUrl"] as? String, isTunnel: true)
             let freshLan = WEPClient.normalizeBaseURL(payload["lanUrl"] as? String, isTunnel: false)
+            let freshTailscale = WEPClient.normalizeBaseURL(payload["tailscaleUrl"] as? String, isTunnel: false)
             if var current = activeProfile {
                 var updated = false
+                if let hid = payload["hostId"] as? String, !hid.isEmpty, hid != current.hostId {
+                    current.hostId = hid
+                    updated = true
+                }
                 if !freshTunnel.isEmpty, freshTunnel != current.tunnelUrl {
                     current.tunnelUrl = freshTunnel
                     updated = true
@@ -919,14 +1059,25 @@ final class AppState: ObservableObject {
                     current.lanUrl = freshLan
                     updated = true
                 }
-                if updated {
-                    if let idx = profiles.firstIndex(where: { $0.id == current.id }) {
-                        profiles[idx] = current
-                    }
-                    activeProfile = current
-                    client.updateActiveProfile(current)
-                    saveProfiles()
+                if !freshTailscale.isEmpty, freshTailscale != current.tailscaleUrl {
+                    current.tailscaleUrl = freshTailscale
+                    updated = true
                 }
+                if let list = payload["lanUrls"] as? [String], !list.isEmpty, list != current.lanUrls {
+                    current.lanUrls = list
+                    updated = true
+                }
+                if let locked = payload["hardLocked"] as? Bool, locked != current.isHardLocked {
+                    current.isHardLocked = locked
+                    updated = true
+                }
+                if updated {
+                    persistUpdatedActiveProfile(current)
+                    client.updateActiveProfile(current)
+                }
+            }
+            if let latestUpdate = payload["latestUpdate"] as? [String: Any] {
+                UpdateManager.shared.handleRemotePushFromHost(payload: latestUpdate)
             }
             return
         }

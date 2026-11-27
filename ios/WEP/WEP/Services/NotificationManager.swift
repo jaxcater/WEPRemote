@@ -4,13 +4,16 @@ import UserNotifications
 enum WEPNotificationCategory {
     static let taskDecision = "WEP_TASK_DECISION"
     static let taskCompleted = "WEP_TASK_COMPLETED"
+    static let appUpdate = "WEP_APP_UPDATE"
     static let approveAction = "WEP_APPROVE_ACTION"
     static let openAction = "WEP_OPEN_ACTION"
+    static let updateNowAction = "WEP_UPDATE_NOW_ACTION"
 }
 
 enum WEPNotificationKind: String {
     case completed
     case decision
+    case appUpdate
 }
 
 @MainActor
@@ -21,6 +24,7 @@ final class NotificationManager: NSObject, ObservableObject {
 
     var onOpenSession: ((String) -> Void)?
     var onApproveDecision: ((String, String?) -> Void)?
+    var onTapUpdateNotification: (() -> Void)?
     var shouldPresentForegroundBanner: ((String) -> Bool)?
 
     private let center = UNUserNotificationCenter.current()
@@ -48,6 +52,11 @@ final class NotificationManager: NSObject, ObservableObject {
             title: "Open Session",
             options: [.foreground]
         )
+        let updateNow = UNNotificationAction(
+            identifier: WEPNotificationCategory.updateNowAction,
+            title: "Cập nhật ngay",
+            options: [.foreground]
+        )
 
         let decisionCategory = UNNotificationCategory(
             identifier: WEPNotificationCategory.taskDecision,
@@ -61,8 +70,14 @@ final class NotificationManager: NSObject, ObservableObject {
             intentIdentifiers: [],
             options: []
         )
+        let updateCategory = UNNotificationCategory(
+            identifier: WEPNotificationCategory.appUpdate,
+            actions: [updateNow],
+            intentIdentifiers: [],
+            options: []
+        )
 
-        center.setNotificationCategories([decisionCategory, completedCategory])
+        center.setNotificationCategories([decisionCategory, completedCategory, updateCategory])
     }
 
     func refreshAuthorizationStatus() async {
@@ -84,6 +99,28 @@ final class NotificationManager: NSObject, ObservableObject {
         } catch {
             await refreshAuthorizationStatus()
         }
+    }
+
+    func notifyAppUpdateAvailable(version: String, commitMessage: String?) {
+        let content = UNMutableNotificationContent()
+        content.title = "WEP có bản cập nhật mới v\(version)!"
+        let detail = (commitMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        content.body = detail.isEmpty
+            ? "Bản push mới trên GitHub đã sẵn sàng. Nhấn để cập nhật lên bản mới nhất."
+            : "\(detail)\nNhấn để cập nhật ngay."
+        content.sound = .default
+        content.categoryIdentifier = WEPNotificationCategory.appUpdate
+        content.userInfo = [
+            "kind": WEPNotificationKind.appUpdate.rawValue,
+            "version": version
+        ]
+
+        let request = UNNotificationRequest(
+            identifier: "wep.update.\(version)",
+            content: content,
+            trigger: nil
+        )
+        center.add(request)
     }
 
     func notifyTaskCompleted(
@@ -159,7 +196,7 @@ final class NotificationManager: NSObject, ObservableObject {
     func sendTestNotification() {
         let content = UNMutableNotificationContent()
         content.title = "WEP Notifications Ready"
-        content.body = "You will be notified when remote tasks finish or need your decision."
+        content.body = "You will be notified when remote tasks finish, need a decision, or when GitHub updates arrive."
         content.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1.0, repeats: false)
         let request = UNNotificationRequest(identifier: "wep.test.\(UUID().uuidString)", content: content, trigger: trigger)
@@ -174,6 +211,12 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let userInfo = notification.request.content.userInfo
+        let kind = userInfo["kind"] as? String ?? ""
+        if kind == WEPNotificationKind.appUpdate.rawValue {
+            completionHandler([.banner, .list, .sound])
+            return
+        }
+
         let sessionId = userInfo["sessionId"] as? String ?? ""
         Task { @MainActor in
             let allow = self.shouldPresentForegroundBanner?(sessionId) ?? true
@@ -191,12 +234,16 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
+        let kind = userInfo["kind"] as? String
         let sessionId = userInfo["sessionId"] as? String
         let turnId = userInfo["turnId"] as? String
         let actionId = response.actionIdentifier
 
         Task { @MainActor in
-            if let sessionId, !sessionId.isEmpty {
+            if kind == WEPNotificationKind.appUpdate.rawValue ||
+               actionId == WEPNotificationCategory.updateNowAction {
+                self.onTapUpdateNotification?()
+            } else if let sessionId, !sessionId.isEmpty {
                 if actionId == WEPNotificationCategory.approveAction {
                     self.onApproveDecision?(sessionId, turnId)
                 } else {

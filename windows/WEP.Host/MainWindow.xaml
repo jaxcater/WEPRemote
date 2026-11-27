@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="WEP Studio Host — Antigravity, Codex &amp; Cursor Remote"
         Icon="pack://application:,,,/Assets/wep.ico"
-        Width="1200" Height="780" MinWidth="980" MinHeight="660"
+        Width="1220" Height="810" MinWidth="980" MinHeight="680"
         Background="#090B10"
         Foreground="#F3F4F6"
         WindowStartupLocation="CenterScreen">
@@ -11,6 +11,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="62"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -28,11 +29,11 @@
                     <StackPanel VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="WEP Studio Host" FontSize="15.5" FontWeight="Bold" Foreground="#F9FAFB"/>
-                            <Border Background="#1E2538" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v2.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#38BDF8"/>
+                            <Border Background="#1E2538" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="HeaderVersionBadge" Text="v2.2.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#38BDF8"/>
                             </Border>
                         </StackPanel>
-                        <TextBlock Text="Remote Gateway for Antigravity • Codex • Live Cursor" FontSize="11.5" Foreground="#9CA3AF"/>
+                        <TextBlock Text="Always-On 1:1 Hard-Locked Gateway • Antigravity • Codex • Live Cursor" FontSize="11.5" Foreground="#9CA3AF"/>
                     </StackPanel>
                 </StackPanel>
 
@@ -49,29 +50,51 @@
                             <TextBlock x:Name="HeaderServerStatus" Text="Gateway Online" FontSize="11.5" Foreground="#E5E7EB"/>
                         </StackPanel>
                     </Border>
-                    <Border Background="#151A28" BorderBrush="#262D42" BorderThickness="1" CornerRadius="14" Padding="11,5" Margin="0,0,10,0">
+                    <Border Background="#151A28" BorderBrush="#262D42" BorderThickness="1" CornerRadius="14" Padding="11,5" Margin="0,0,8,0">
                         <TextBlock x:Name="HeaderClientsBadge" Text="0 iOS Connected" FontSize="11.5" Foreground="#38BDF8"/>
                     </Border>
+                    <Button x:Name="HeaderCheckUpdateBtn" Content="Check Update" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,0" Click="CheckUpdatesNow_Click"/>
                     <Button Content="Minimize to Tray" Style="{StaticResource SecondaryBtn}" Click="MinimizeToTray_Click"/>
                 </StackPanel>
             </Grid>
         </Border>
 
+        <!-- GitHub Update Notification Banner -->
+        <Border x:Name="UpdateBanner" Grid.Row="1" Background="#162238" BorderBrush="#38BDF8" BorderThickness="0,0,0,1" Padding="20,10" Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="UpdateBannerTitle" Text="Có bản cập nhật WEP Host mới trên GitHub!" FontSize="13" FontWeight="Bold" Foreground="#38BDF8"/>
+                    <TextBlock x:Name="UpdateBannerSubtitle" Text="Nhấn Cập Nhật Ngay để tải và cài đặt tự động lên bản mới nhất." FontSize="11.5" Foreground="#D1D5DB" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                    <ProgressBar x:Name="UpdateDownloadProgress" Height="5" Minimum="0" Maximum="100" Value="0"
+                                 Foreground="#22C55E" Background="#0D121D" BorderThickness="0"
+                                 Margin="0,6,16,0" Visibility="Collapsed"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="ApplyUpdateBtn" Content="Cập Nhật Ngay (1-Click)" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,0" Click="ApplyUpdateNow_Click"/>
+                    <Button x:Name="PrepareIosUpdateBtn" Content="Tải WEP.ipa cho iPhone" Style="{StaticResource SecondaryBtn}" Click="PrepareIosIpa_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
         <!-- Body -->
-        <Grid Grid.Row="1" Margin="18">
+        <Grid Grid.Row="2" Margin="18">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="365"/>
+                <ColumnDefinition Width="385"/>
                 <ColumnDefinition Width="18"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Left Column: Pathway, Live Cursor & QR Pairing -->
+            <!-- Left Column: Pathway & 1:1 Hard-Lock QR Pairing -->
             <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <!-- Pathway Card -->
                     <Border Background="#10141E" BorderBrush="#23293B" BorderThickness="1" CornerRadius="12" Padding="15" Margin="0,0,0,14">
                         <StackPanel>
-                            <TextBlock Text="REMOTE PATHWAY" FontSize="10.5" FontWeight="Bold" Foreground="#6366F1" Margin="0,0,0,8"/>
+                            <TextBlock Text="REMOTE PATHWAY (AUTO-HEALING 24/7)" FontSize="10.5" FontWeight="Bold" Foreground="#6366F1" Margin="0,0,0,8"/>
 
                             <TextBlock Text="Public Tunnel URL (4G / 5G Anywhere)" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
                             <Grid Margin="0,0,0,8">
@@ -85,7 +108,7 @@
                             </Grid>
 
                             <TextBlock Text="LAN URL (Home Wi-Fi)" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
-                            <Grid Margin="0,0,0,10">
+                            <Grid Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
@@ -95,12 +118,25 @@
                                 <Button Grid.Column="1" Content="Copy" Style="{StaticResource SecondaryBtn}" Margin="6,0,0,0" Click="CopyLanUrl_Click"/>
                             </Grid>
 
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <StackPanel x:Name="TailscalePanel" Visibility="Collapsed" Margin="0,0,0,8">
+                                <TextBlock Text="Tailscale Direct URL (Mesh VPN)" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="TailscaleUrlBox" Style="{StaticResource DarkTextBox}" IsReadOnly="True"
+                                             FontFamily="Consolas" FontSize="11.5"/>
+                                    <Button Grid.Column="1" Content="Copy" Style="{StaticResource SecondaryBtn}" Margin="6,0,0,0" Click="CopyTailscaleUrl_Click"/>
+                                </Grid>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,2,0,8">
                                 <Button x:Name="ToggleTunnelBtn" Content="Start Tunnel" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,0" Click="ToggleTunnel_Click"/>
                                 <Button x:Name="RestartServerBtn" Content="Restart Gateway" Style="{StaticResource SecondaryBtn}" Click="RestartServer_Click"/>
                             </StackPanel>
 
-                            <TextBlock x:Name="TunnelStatusText" Text="Tunnel: Stopped" FontSize="11.5" Foreground="#9CA3AF"/>
+                            <TextBlock x:Name="TunnelStatusText" Text="Tunnel: Stopped" FontSize="11.5" Foreground="#9CA3AF" TextWrapping="Wrap"/>
                             <ProgressBar x:Name="TunnelProgressBar" Height="4" Minimum="0" Maximum="100" Value="0"
                                          Foreground="#38BDF8" Background="#1E2332" BorderThickness="0"
                                          Visibility="Collapsed" Margin="0,6,0,2"/>
@@ -114,15 +150,37 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- QR Pairing Card -->
+                    <!-- 1:1 Hard-Lock & QR Pairing Card -->
                     <Border Background="#10141E" BorderBrush="#23293B" BorderThickness="1" CornerRadius="12" Padding="15">
                         <StackPanel>
-                            <TextBlock Text="PAIR WEP IOS APP" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6"/>
-                            <TextBlock Text="Open WEP on iPhone -> Scan QR to pair Tunnel + LAN + Token."
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="1:1 HARD-LOCK &amp; IPHONE PAIRING" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                <Border x:Name="LockStatusPill" Grid.Column="1" Background="#162920" BorderBrush="#22C55E" BorderThickness="1" CornerRadius="10" Padding="8,2">
+                                    <TextBlock x:Name="LockStatusPillText" Text="1:1 LOCKED" FontSize="9.5" FontWeight="Bold" Foreground="#22C55E"/>
+                                </Border>
+                            </Grid>
+
+                            <!-- Locked Device Summary -->
+                            <Border x:Name="LockedDeviceCard" Background="#13221B" BorderBrush="#22C55E" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,10" Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock x:Name="LockedDeviceTitle" Text="ĐÃ KHÓA CỨNG 1:1 VỚI: iPhone" FontSize="12.5" FontWeight="Bold" Foreground="#4ADE80"/>
+                                    <TextBlock x:Name="LockedDeviceMeta" Text="Device ID: ..." FontSize="11" FontFamily="Consolas" Foreground="#D1D5DB" Margin="0,4,0,8"/>
+                                    <TextBlock Text="Chỉ duy nhất chiếc iPhone này được phép kết nối vào WEP Host (LAN, Tunnel &amp; Rendezvous Auto-Discovery)."
+                                               FontSize="11" Foreground="#9CA3AF" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                    <Button x:Name="UnbindDeviceBtn" Content="Mở Khóa / Đổi iPhone Khác" Style="{StaticResource SecondaryBtn}" Click="UnbindDevice_Click"/>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock x:Name="QrInstructionText"
+                                       Text="Mở app WEP trên iPhone -> Quét QR để khóa cứng 1-1 vĩnh viễn với PC này."
                                        FontSize="11.5" Foreground="#9CA3AF" TextWrapping="Wrap" Margin="0,0,0,10"/>
 
                             <Border Background="White" CornerRadius="10" Padding="8" HorizontalAlignment="Center" Margin="0,0,0,10">
-                                <Image x:Name="QrCodeImage" Width="190" Height="190" Stretch="Uniform"/>
+                                <Image x:Name="QrCodeImage" Width="185" Height="185" Stretch="Uniform"/>
                             </Border>
 
                             <TextBlock Text="Access Token" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
@@ -268,10 +326,37 @@
                         </Grid>
                     </TabItem>
 
-                    <!-- Tab 3: Gateway, Engines & Tunnel Settings -->
-                    <TabItem Header="Gateway &amp; Engines">
+                    <!-- Tab 3: Gateway, System Config & GitHub Updates -->
+                    <TabItem Header="Cấu Hình &amp; Cập Nhật">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
                             <StackPanel>
+                                <!-- System & Auto-Start & 1:1 Lock Options -->
+                                <Border Background="#151A28" BorderBrush="#262D42" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="HỆ THỐNG, KHỞI ĐỘNG CÙNG WINDOWS &amp; KHÓA CỨNG 1:1" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8"/>
+                                        <CheckBox x:Name="AutoStartCheck" Content="Khởi động cùng Windows (Chạy ngầm tự động khi bật máy)" Foreground="#E5E7EB" FontSize="12.5" Margin="0,4"/>
+                                        <CheckBox x:Name="HardLockCheck" Content="Khóa cứng 1-1: Chỉ cho phép 1 chiếc iPhone duy nhất kết nối vào PC này" Foreground="#E5E7EB" FontSize="12.5" Margin="0,4"/>
+                                        <CheckBox x:Name="KeepAwakeCheck" Content="Giữ PC luôn thức 24/7 (Chống Sleep / Modern Standby khi treo máy)" Foreground="#E5E7EB" FontSize="12.5" Margin="0,4"/>
+                                        <CheckBox x:Name="StartTunnelCheck" Content="Tự động bật &amp; tự phục hồi Cloudflare Tunnel khi mở ứng dụng" Foreground="#E5E7EB" FontSize="12.5" Margin="0,4"/>
+                                        <CheckBox x:Name="TrayOnCloseCheck" Content="Thu nhỏ xuống System Tray khi bấm nút đóng (X)" Foreground="#E5E7EB" FontSize="12.5" Margin="0,4"/>
+                                        <CheckBox x:Name="SkipPermCheck" Content="Tự động duyệt lệnh AI (Antigravity / Codex) từ xa" Foreground="#E5E7EB" FontSize="12.5" Margin="0,4"/>
+                                        <CheckBox x:Name="AutoCheckUpdatesCheck" Content="Tự động kiểm tra bản cập nhật mới từ GitHub (jaxcater/WEPRemote)" Foreground="#E5E7EB" FontSize="12.5" Margin="0,4"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- GitHub Update Panel -->
+                                <Border Background="#151A28" BorderBrush="#262D42" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="CẬP NHẬT TỰ ĐỘNG TỪ GITHUB (PC &amp; IPHONE)" FontSize="11" FontWeight="Bold" Foreground="#6366F1" Margin="0,0,0,6"/>
+                                        <TextBlock x:Name="UpdateStatusDetailText" Text="Phiên bản hiện tại: v2.2.0" FontSize="12.5" Foreground="#E5E7EB" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="Kiểm Tra Bản Update GitHub" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,0" Click="CheckUpdatesNow_Click"/>
+                                            <Button x:Name="TabApplyUpdateBtn" Content="Cập Nhật WEP Host Ngay" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,0" Click="ApplyUpdateNow_Click"/>
+                                            <Button Content="Tải WEP.ipa &amp; Mở Sideloadly" Style="{StaticResource SecondaryBtn}" Click="PrepareIosIpa_Click"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
                                 <Grid Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -279,7 +364,7 @@
                                         <ColumnDefinition Width="130"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0">
-                                        <TextBlock Text="Host Device Name" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                                        <TextBlock Text="Tên máy tính (Host Device Name)" FontSize="11.5" Foreground="#9CA3AF" Margin="0,0,0,4"/>
                                         <TextBox x:Name="DeviceNameBox" Style="{StaticResource DarkTextBox}"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
@@ -307,32 +392,23 @@
                                     <Button Grid.Column="1" Content="Browse..." Style="{StaticResource SecondaryBtn}" Margin="8,0,0,0" Click="BrowseWorkspace_Click"/>
                                 </Grid>
 
-                                <Border Background="#151A28" BorderBrush="#262D42" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+                                <Border Background="#151A28" BorderBrush="#262D42" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="Cloudflare Tunnel Mode" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
                                         <ComboBox x:Name="TunnelModeCombo" Margin="0,0,0,8" Padding="8,6">
-                                            <ComboBoxItem Content="Quick Tunnel (Free instant trycloudflare.com URL)" Tag="quick"/>
+                                            <ComboBoxItem Content="Quick Tunnel (Free instant trycloudflare.com URL + Auto-Heal)" Tag="quick"/>
                                             <ComboBoxItem Content="Named Tunnel (Permanent custom domain via Cloudflare token)" Tag="named"/>
                                             <ComboBoxItem Content="Off (LAN / Tailscale direct only)" Tag="off"/>
                                         </ComboBox>
-                                        <TextBox x:Name="CfTokenBox" Style="{StaticResource DarkTextBox}" Margin="0,0,0,8" ToolTip="Cloudflare Named Tunnel Token"/>
-                                        <TextBox x:Name="CustomDomainBox" Style="{StaticResource DarkTextBox}" ToolTip="Custom Public Domain e.g. https://wep.yourdomain.com"/>
+                                        <TextBlock Text="Named Tunnel Token (nếu chọn Named Tunnel)" FontSize="11" Foreground="#9CA3AF" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="CfTokenBox" Style="{StaticResource DarkTextBox}" Margin="0,0,0,8"/>
+                                        <TextBlock Text="Custom Public Domain (VD: https://wep.yourdomain.com)" FontSize="11" Foreground="#9CA3AF" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="CustomDomainBox" Style="{StaticResource DarkTextBox}"/>
                                     </StackPanel>
                                 </Border>
 
-                                <Border Background="#151A28" BorderBrush="#262D42" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,14">
-                                    <StackPanel>
-                                        <TextBlock Text="Always-On Home PC Options" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                                        <CheckBox x:Name="KeepAwakeCheck" Content="Keep PC awake while WEP Host is running" Foreground="#E5E7EB" Margin="0,3"/>
-                                        <CheckBox x:Name="AutoStartCheck" Content="Launch WEP Host automatically when Windows starts" Foreground="#E5E7EB" Margin="0,3"/>
-                                        <CheckBox x:Name="StartTunnelCheck" Content="Auto-open Cloudflare Tunnel on launch" Foreground="#E5E7EB" Margin="0,3"/>
-                                        <CheckBox x:Name="TrayOnCloseCheck" Content="Minimize to System Tray when closing window" Foreground="#E5E7EB" Margin="0,3"/>
-                                        <CheckBox x:Name="SkipPermCheck" Content="Auto-approve remote Antigravity/Codex tool runs" Foreground="#E5E7EB" Margin="0,3"/>
-                                    </StackPanel>
-                                </Border>
-
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Content="Save &amp; Apply Settings" Style="{StaticResource PrimaryBtn}" Click="SaveSettings_Click"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                    <Button Content="Lưu &amp; Áp Dụng Cấu Hình" Style="{StaticResource PrimaryBtn}" Click="SaveSettings_Click"/>
                                     <Button Content="Copy Pairing JSON" Style="{StaticResource SecondaryBtn}" Margin="10,0,0,0" Click="CopyPairingJson_Click"/>
                                 </StackPanel>
                             </StackPanel>

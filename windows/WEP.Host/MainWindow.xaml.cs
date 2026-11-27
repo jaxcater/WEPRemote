@@ -21,7 +21,9 @@ public partial class MainWindow : Window
     private readonly AgyRunnerService _agy;
     private readonly TunnelService _tunnel;
     private readonly CursorExtensionService _cursorExt;
+    private readonly UpdateService _update;
     private readonly WebApiServer _server;
+    private readonly Func<Task> _requestAppExitAsync;
 
     private string? _lastQrPayload;
     private List<ExtensionItem> _loadedExtensions = new();
@@ -33,7 +35,9 @@ public partial class MainWindow : Window
         AgyRunnerService agy,
         TunnelService tunnel,
         CursorExtensionService cursorExt,
-        WebApiServer server)
+        UpdateService update,
+        WebApiServer server,
+        Func<Task> requestAppExitAsync)
     {
         InitializeComponent();
 
@@ -43,8 +47,11 @@ public partial class MainWindow : Window
         _agy = agy;
         _tunnel = tunnel;
         _cursorExt = cursorExt;
+        _update = update;
         _server = server;
+        _requestAppExitAsync = requestAppExitAsync;
 
+        HeaderVersionBadge.Text = $"v{AppVersionInfo.CurrentVersion}";
         LoadConfigToUi();
         LoadExistingLogs();
 
@@ -58,8 +65,11 @@ public partial class MainWindow : Window
         _server.ClientsChanged += () => Dispatcher.InvokeAsync(RefreshStatusUi);
         _server.ServerStateChanged += () => Dispatcher.InvokeAsync(RefreshStatusUi);
         _agy.ActiveRunsChanged += () => Dispatcher.InvokeAsync(RefreshStatusUi);
+        _config.ConfigChanged += _ => Dispatcher.InvokeAsync(RefreshStatusUi);
+        _update.StateChanged += () => Dispatcher.InvokeAsync(RefreshUpdateUi);
 
         RefreshStatusUi();
+        RefreshUpdateUi();
         _ = RefreshCursorAndExtensionsAsync();
     }
 
@@ -78,9 +88,11 @@ public partial class MainWindow : Window
 
         KeepAwakeCheck.IsChecked = c.KeepAwake;
         AutoStartCheck.IsChecked = c.AutoStartWithWindows;
+        HardLockCheck.IsChecked = c.HardLockSingleDevice;
         StartTunnelCheck.IsChecked = c.StartTunnelOnLaunch;
         TrayOnCloseCheck.IsChecked = c.MinimizeToTrayOnClose;
         SkipPermCheck.IsChecked = c.DefaultSkipPermissions;
+        AutoCheckUpdatesCheck.IsChecked = c.AutoCheckUpdates;
 
         foreach (ComboBoxItem item in TunnelModeCombo.Items)
         {
@@ -166,6 +178,17 @@ public partial class MainWindow : Window
         var lanUrl = _server.GetLanUrl();
         LanUrlBox.Text = lanUrl;
 
+        var tailscale = _server.GetTailscaleUrl();
+        if (!string.IsNullOrWhiteSpace(tailscale))
+        {
+            TailscalePanel.Visibility = Visibility.Visible;
+            TailscaleUrlBox.Text = tailscale;
+        }
+        else
+        {
+            TailscalePanel.Visibility = Visibility.Collapsed;
+        }
+
         TunnelUrlBox.Text = string.IsNullOrWhiteSpace(_tunnel.PublicUrl)
             ? (_tunnel.IsRunning || _tunnel.IsBusy ? _tunnel.Status : "Tunnel stopped (click Start Tunnel)")
             : _tunnel.PublicUrl;
@@ -215,6 +238,35 @@ public partial class MainWindow : Window
 
         TokenBox.Text = _config.Current.AuthToken;
 
+        // 1:1 Hard-Lock UI
+        var cfg = _config.Current;
+        var isLockedToDevice = cfg.HardLockSingleDevice && !string.IsNullOrWhiteSpace(cfg.BoundDeviceId);
+        if (isLockedToDevice)
+        {
+            LockStatusPill.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(22, 41, 32));
+            LockStatusPill.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(34, 197, 94));
+            LockStatusPillText.Text = "1:1 LOCKED";
+            LockStatusPillText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(74, 222, 128));
+
+            LockedDeviceCard.Visibility = Visibility.Visible;
+            LockedDeviceTitle.Text = $"ĐÃ KHÓA CỨNG 1:1 VỚI: {cfg.BoundDeviceName}";
+            var shortId = cfg.BoundDeviceId.Length > 12 ? cfg.BoundDeviceId[..12] + "..." : cfg.BoundDeviceId;
+            LockedDeviceMeta.Text = $"Device ID: {shortId}  •  Host ID: {cfg.HostId}";
+            QrInstructionText.Text = "QR dự phòng cho đúng chiếc iPhone đã khóa cứng ở trên (máy lạ quét sẽ bị từ chối):";
+        }
+        else
+        {
+            LockStatusPill.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(30, 37, 56));
+            LockStatusPill.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248));
+            LockStatusPillText.Text = cfg.HardLockSingleDevice ? "CHỜ GHÉP 1:1" : "MULTI-DEVICE";
+            LockStatusPillText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248));
+
+            LockedDeviceCard.Visibility = Visibility.Collapsed;
+            QrInstructionText.Text = cfg.HardLockSingleDevice
+                ? "Mở app WEP trên iPhone -> Quét mã QR này để khóa cứng 1-1 vĩnh viễn với PC."
+                : "Mở app WEP trên iPhone -> Quét mã QR để ghép nối Tunnel + LAN + Token.";
+        }
+
         try
         {
             var payloadJson = JsonSerializer.Serialize(_server.BuildPairingPayload(), JsonOptions);
@@ -225,6 +277,105 @@ public partial class MainWindow : Window
             }
         }
         catch { }
+    }
+
+    private void RefreshUpdateUi()
+    {
+        var manifest = _update.LatestManifest;
+        UpdateStatusDetailText.Text = _update.StatusMessage;
+        HeaderCheckUpdateBtn.IsEnabled = !_update.IsChecking && !_update.IsDownloading;
+        HeaderCheckUpdateBtn.Content = _update.IsChecking ? "Checking..." : "Check Update";
+
+        if (_update.UpdateAvailable || _update.IsDownloading)
+        {
+            UpdateBanner.Visibility = Visibility.Visible;
+            if (manifest != null)
+            {
+                UpdateBannerTitle.Text = $"Có bản cập nhật WEP mới trên GitHub: v{manifest.Version}";
+                UpdateBannerSubtitle.Text = string.IsNullOrWhiteSpace(manifest.CommitMessage)
+                    ? "Nhấn Cập Nhật Ngay để tải WEPHOST_SETUP.exe và tự nâng cấp giữ nguyên cấu hình."
+                    : $"{manifest.CommitMessage} (commit {manifest.CommitSha})";
+            }
+
+            ApplyUpdateBtn.IsEnabled = !_update.IsDownloading;
+            TabApplyUpdateBtn.IsEnabled = !_update.IsDownloading;
+            ApplyUpdateBtn.Content = _update.IsDownloading
+                ? $"Đang tải {_update.DownloadPercent}%..."
+                : "Cập Nhật Ngay (1-Click)";
+
+            if (_update.IsDownloading)
+            {
+                UpdateDownloadProgress.Visibility = Visibility.Visible;
+                UpdateDownloadProgress.Value = _update.DownloadPercent;
+            }
+            else
+            {
+                UpdateDownloadProgress.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            UpdateBanner.Visibility = Visibility.Collapsed;
+            ApplyUpdateBtn.IsEnabled = true;
+            TabApplyUpdateBtn.IsEnabled = manifest != null;
+        }
+    }
+
+    private async void CheckUpdatesNow_Click(object sender, RoutedEventArgs e)
+    {
+        var snap = await _update.CheckForUpdatesAsync(includeCommitBuildCheck: true);
+        if (!snap.UpdateAvailable && !snap.IsDownloading)
+        {
+            System.Windows.MessageBox.Show(
+                snap.StatusMessage ?? $"Bạn đang dùng bản mới nhất v{AppVersionInfo.CurrentVersion}.",
+                "WEP Studio Host — GitHub Update",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+    }
+
+    private async void ApplyUpdateNow_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, msg) = await _update.DownloadAndApplyUpdateAsync(_requestAppExitAsync);
+        if (!ok)
+        {
+            System.Windows.MessageBox.Show(msg, "Cập nhật thất bại", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void PrepareIosIpa_Click(object sender, RoutedEventArgs e)
+    {
+        PrepareIosUpdateBtn.IsEnabled = false;
+        try
+        {
+            var (ok, msg, _) = await _update.PrepareIosUpdateOnPcAsync();
+            System.Windows.MessageBox.Show(
+                msg,
+                ok ? "WEP iPhone Update" : "Lỗi tải WEP.ipa",
+                MessageBoxButton.OK,
+                ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            PrepareIosUpdateBtn.IsEnabled = true;
+        }
+    }
+
+    private void UnbindDevice_Click(object sender, RoutedEventArgs e)
+    {
+        var boundName = _config.Current.BoundDeviceName;
+        var confirm = System.Windows.MessageBox.Show(
+            $"Mở khóa 1:1 khỏi '{boundName}'?\n\n" +
+            "Sau khi mở khóa, iPhone cũ sẽ không còn tự động nhận diện được nếu bạn ghép máy mới. " +
+            "Bạn có thể quét lại QR từ chiếc iPhone mới để khóa cứng 1-1.",
+            "Mở Khóa Thiết Bị 1:1",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        _config.UnbindDevice(rotateToken: false);
+        _log.Warn("Security", $"Unbound 1:1 hard-lock from '{boundName}'. Ready for new device QR pairing.");
+        RefreshStatusUi();
     }
 
     private async void ToggleTunnel_Click(object sender, RoutedEventArgs e)
@@ -352,9 +503,12 @@ public partial class MainWindow : Window
         ExtStatusText.Text = $"Plugin {ext.Id} updated";
     }
 
-    private void SaveSettings_Click(object sender, RoutedEventArgs e)
+    private async void SaveSettings_Click(object sender, RoutedEventArgs e)
     {
         var c = _config.Current;
+        var prevPort = c.Port;
+        var prevTunnelMode = c.TunnelMode;
+
         c.DeviceName = string.IsNullOrWhiteSpace(DeviceNameBox.Text) ? Environment.MachineName : DeviceNameBox.Text.Trim();
         if (int.TryParse(PortBox.Text.Trim(), out var port) && port is >= 1024 and <= 65535)
         {
@@ -374,17 +528,33 @@ public partial class MainWindow : Window
 
         c.KeepAwake = KeepAwakeCheck.IsChecked == true;
         c.AutoStartWithWindows = AutoStartCheck.IsChecked == true;
+        c.HardLockSingleDevice = HardLockCheck.IsChecked == true;
         c.StartTunnelOnLaunch = StartTunnelCheck.IsChecked == true;
         c.MinimizeToTrayOnClose = TrayOnCloseCheck.IsChecked == true;
         c.DefaultSkipPermissions = SkipPermCheck.IsChecked == true;
+        c.AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true;
 
         _config.Save();
         _config.ApplyKeepAwake(c.KeepAwake);
         _config.ApplyAutoStart(c.AutoStartWithWindows);
 
-        _log.Info("Config", "Settings saved.");
+        if (prevPort != c.Port)
+        {
+            await _server.StopAsync();
+            await _server.StartAsync();
+        }
+        if (prevTunnelMode != c.TunnelMode || prevPort != c.Port)
+        {
+            _tunnel.Stop();
+            if (c.TunnelMode != "off" && c.StartTunnelOnLaunch)
+            {
+                await _tunnel.StartAsync();
+            }
+        }
+
+        _log.Info("Config", "Settings saved and applied.");
         RefreshStatusUi();
-        System.Windows.MessageBox.Show("Settings saved. Restart Gateway or Tunnel if you changed Port or Tunnel mode.",
+        System.Windows.MessageBox.Show("Đã lưu và áp dụng toàn bộ cấu hình!",
             "WEP Studio Host", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
@@ -441,6 +611,15 @@ public partial class MainWindow : Window
         System.Windows.Clipboard.SetText(_server.GetLanUrl());
     }
 
+    private void CopyTailscaleUrl_Click(object sender, RoutedEventArgs e)
+    {
+        var ts = _server.GetTailscaleUrl();
+        if (!string.IsNullOrWhiteSpace(ts))
+        {
+            System.Windows.Clipboard.SetText(ts);
+        }
+    }
+
     private void CopyToken_Click(object sender, RoutedEventArgs e)
     {
         System.Windows.Clipboard.SetText(_config.Current.AuthToken);
@@ -449,7 +628,7 @@ public partial class MainWindow : Window
     private void RotateToken_Click(object sender, RoutedEventArgs e)
     {
         var confirm = System.Windows.MessageBox.Show(
-            "Rotating the token will disconnect currently paired iOS devices until they re-pair. Continue?",
+            "Rotating the token will invalidate the QR token. If 1:1 Hard-Lock is active, your locked iPhone remains authenticated via DeviceSecret, otherwise it must re-pair. Continue?",
             "Rotate Access Token", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes) return;
 

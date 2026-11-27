@@ -8,38 +8,35 @@
 
 ## Tải Nhanh (Pre-built Releases)
 
-- **Windows Gateway (`WEP.Host.exe`)**:
-  - Tải trực tiếp trong repo: [`releases/WEP.Host.exe`](releases/WEP.Host.exe) *(Single-File ~1–3 MB, cần [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/9.0))*
-  - Hoặc bản đầy đủ / **Releases**: [GitHub Releases (`latest`)](https://github.com/jaxcater/WEPRemote/releases/tag/latest)
+- **Bộ cài Windows (`WEPHOST_SETUP.exe`)**:
+  - Tải trực tiếp trong repo: [`releases/WEPHOST_SETUP.exe`](releases/WEPHOST_SETUP.exe) *(Cài thẳng lên máy Windows, có giao diện cấu hình, tùy chọn khởi động cùng Windows & hỗ trợ tự cập nhật từ GitHub — cần [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/9.0))*
+  - Hoặc tải từ **Releases**: [GitHub Releases (`latest`)](https://github.com/jaxcater/WEPRemote/releases/tag/latest)
 - **iOS App (`WEP.ipa`)**:
   - Tải từ [GitHub Releases (`latest`)](https://github.com/jaxcater/WEPRemote/releases/download/latest/WEP.ipa)
 
 ---
 
-## Phần 1 — Cài Đặt & Thiết Lập Trên Windows (`WEP.Host.exe`)
+## Phần 1 — Cài Đặt & Thiết Lập Trên Windows (`WEPHOST_SETUP.exe`)
 
 ### Yêu cầu máy Windows ở nhà
 1. **Windows 10 / 11 (64-bit)**.
-2. **[.NET 9 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)** *(nếu chạy bản `WEP.Host.exe` trong `releases/` hoặc bản framework-dependent)*.
+2. **[.NET 9 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)**.
 3. **Google Antigravity CLI (`agy.exe`)** đã cài và đăng nhập sẵn tại `%USERPROFILE%\.gemini\bin\agy.exe` (chạy thử `agy models` trong PowerShell để kiểm tra).
 4. **Git** *(khuyến nghị cài sẵn để xem `Files Changed` & `Git Diff` trên iPhone)*.
 
-### Các bước chạy WEP Host ở nhà
-1. Tải [`releases/WEP.Host.exe`](releases/WEP.Host.exe) (hoặc giải nén bản ZIP trong GitHub Releases) vào một thư mục cố định, ví dụ `C:\WEP\WEP.Host.exe`.
-2. Mở **`WEP.Host.exe`**:
+### Các bước cài đặt WEP Host ở nhà
+1. Tải và mở **`WEPHOST_SETUP.exe`** ([`releases/WEPHOST_SETUP.exe`](releases/WEPHOST_SETUP.exe)):
    - Nếu Windows SmartScreen hiện cảnh báo *"Windows protected your PC"*, bấm **More info -> Run anyway**.
-   - Nếu Windows Firewall hỏi quyền mạng, tích chọn cả **Private** và **Public/Domain** rồi bấm **Allow** để iPhone truy cập được qua LAN.
-3. **Mở đường từ xa (Cloudflare Tunnel)**:
-   - Bấm nút **Start Tunnel** ở cột bên trái.
-   - Lần đầu tiên, WEP Host sẽ tự động tải `cloudflared.exe` về `%LOCALAPPDATA%\WEP\bin\cloudflared.exe` và mở một **Quick Tunnel** dạng `https://xxxx.trycloudflare.com`.
-   - Khi thấy trạng thái `Tunnel: Connected` và đường link `trycloudflare.com` xuất hiện, **mã QR Pairing** bên dưới sẽ tự động cập nhật gồm cả **Tunnel URL + LAN URL + Access Token**.
-4. **Cấu hình để máy ở nhà luôn sẵn sàng 24/7** *(trong tab `Gateway & Tunnel`)*:
-   - **Keep PC awake while WEP Host is running**: Giữ máy không tự sleep khi đang treo WEP. *(Lưu ý: vẫn nên chỉnh Windows Power Settings -> "When plugged in, put my device to sleep after: Never" nếu treo qua đêm).*
-   - **Launch WEP Host automatically when Windows starts**: Tự chạy khi bật máy/khởi động lại.
-   - **Auto-open Cloudflare Tunnel on launch**: Tự bật đường hầm ngay khi mở app.
-   - **Minimize to System Tray when closing window**: Bấm `X` sẽ thu xuống khay hệ thống thay vì tắt hẳn.
-   - **Auto-approve Antigravity tool runs remotely**: Cho phép AI Agent tự chạy lệnh/sửa file từ xa không bị treo chờ xác nhận tay trên màn hình PC.
-   - Bấm **Save & Apply Settings**.
+   - Trong giao diện cài đặt:
+     - Chọn thư mục cài đặt (mặc định `%LOCALAPPDATA%\Programs\WEPHost`).
+     - Tích chọn **Khởi động cùng Windows**, **Desktop Shortcut**, **Mở Windows Firewall**, **Khóa cứng 1-1 với iPhone**, **Chống Sleep 24/7**, và cấu hình tên PC / Port / Tunnel.
+     - Nhấn **Cài Đặt & Khởi Chạy Ngay**.
+2. **Khóa Cứng 1:1 Với iPhone**:
+   - Lần đầu tiên, WEP Host sẽ tự động tải `cloudflared.exe` về `%LOCALAPPDATA%\WEP\bin\cloudflared.exe` và mở **Cloudflare Tunnel 24/7** có cơ chế tự kiểm tra & tự phục hồi.
+   - Mở app **WEP** trên iPhone -> Quét **mã QR** trên WEP Host để **khóa cứng 1-1** giữa PC này và iPhone của bạn (mọi thiết bị lạ khác đều bị từ chối).
+   - Khi đi xa (4G/5G) hoặc ở nhà (LAN/Wi-Fi) hoặc để lâu: PC tự giữ thức (`PowerCreateRequest`), `TunnelService` tự phục hồi, và `RendezvousService` (mã hóa AES-256-GCM) giúp iPhone luôn tự tìm lại được PC nếu Quick Tunnel đổi URL.
+3. **Tự động cập nhật khi có push mới lên GitHub**:
+   - Khi có bản release mới từ GitHub Actions, cả **WEP Studio Host trên PC** (System Tray + Banner trên app) và **app WEP trên iPhone** (Thông báo iOS + Banner) đều tự hiện thông báo cập nhật 1 chạm.
 
 ### Mẹo: Dùng Domain cố định với Cloudflare Named Tunnel (tùy chọn)
 Quick Tunnel (`trycloudflare.com`) rất tiện để dùng ngay nhưng mỗi lần tắt/bật lại PC sẽ đổi URL mới (cần quét lại QR hoặc dán URL mới). Nếu muốn **URL cố định mãi mãi**:
