@@ -11,6 +11,7 @@ public partial class SetupWindow : Window
     public SetupWindow()
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => ClampToWorkArea();
 
         InstallerVersionText.Text = $"v{InstallerEngine.GetInstallerVersion()}";
         InstallDirBox.Text = InstallerEngine.GetDefaultInstallDir();
@@ -159,6 +160,18 @@ public partial class SetupWindow : Window
                 "Lỗi cài đặt",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
+        }
+    }
+
+    private void ClampToWorkArea()
+    {
+        var wa = SystemParameters.WorkArea;
+        if (wa.Width > 0 && wa.Height > 0)
+        {
+            Width = Math.Min(Width, Math.Floor(wa.Width * 0.88));
+            Height = Math.Min(Height, Math.Floor(wa.Height * 0.84));
+            Left = wa.Left + (wa.Width - Width) / 2;
+            Top = wa.Top + (wa.Height - Height) / 2;
         }
     }
 

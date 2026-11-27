@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private readonly Func<Task> _requestAppExitAsync;
 
     private string? _lastQrPayload;
+    private bool _forceShowQrWhenLocked;
     private List<ExtensionItem> _loadedExtensions = new();
 
     public MainWindow(
@@ -40,6 +41,7 @@ public partial class MainWindow : Window
         Func<Task> requestAppExitAsync)
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => ClampToWorkArea();
 
         _config = config;
         _log = log;
@@ -249,10 +251,12 @@ public partial class MainWindow : Window
             LockStatusPillText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(74, 222, 128));
 
             LockedDeviceCard.Visibility = Visibility.Visible;
-            LockedDeviceTitle.Text = $"ĐÃ KHÓA CỨNG 1:1 VỚI: {cfg.BoundDeviceName}";
-            var shortId = cfg.BoundDeviceId.Length > 12 ? cfg.BoundDeviceId[..12] + "..." : cfg.BoundDeviceId;
-            LockedDeviceMeta.Text = $"Device ID: {shortId}  •  Host ID: {cfg.HostId}";
-            QrInstructionText.Text = "QR dự phòng cho đúng chiếc iPhone đã khóa cứng ở trên (máy lạ quét sẽ bị từ chối):";
+            LockedDeviceTitle.Text = $"KHÓA CỨNG 1:1: {cfg.BoundDeviceName}";
+            var shortId = cfg.BoundDeviceId.Length > 10 ? cfg.BoundDeviceId[..10] + "..." : cfg.BoundDeviceId;
+            LockedDeviceMeta.Text = $"ID: {shortId} • Host: {cfg.HostId}";
+            ToggleQrBtn.Content = _forceShowQrWhenLocked ? "Ẩn QR" : "Hiện QR / Token";
+            QrAndTokenPanel.Visibility = _forceShowQrWhenLocked ? Visibility.Visible : Visibility.Collapsed;
+            QrInstructionText.Text = "QR dự phòng cho đúng iPhone đang khóa cứng (máy khác sẽ bị chặn):";
         }
         else
         {
@@ -262,9 +266,10 @@ public partial class MainWindow : Window
             LockStatusPillText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248));
 
             LockedDeviceCard.Visibility = Visibility.Collapsed;
+            QrAndTokenPanel.Visibility = Visibility.Visible;
             QrInstructionText.Text = cfg.HardLockSingleDevice
-                ? "Mở app WEP trên iPhone -> Quét mã QR này để khóa cứng 1-1 vĩnh viễn với PC."
-                : "Mở app WEP trên iPhone -> Quét mã QR để ghép nối Tunnel + LAN + Token.";
+                ? "Quét QR trên iPhone để khóa cứng 1-1 với PC này."
+                : "Quét QR để ghép nối Tunnel + LAN + Token.";
         }
 
         try
@@ -359,6 +364,24 @@ public partial class MainWindow : Window
         {
             PrepareIosUpdateBtn.IsEnabled = true;
         }
+    }
+
+    private void ClampToWorkArea()
+    {
+        var wa = SystemParameters.WorkArea;
+        if (wa.Width > 0 && wa.Height > 0)
+        {
+            Width = Math.Min(Width, Math.Floor(wa.Width * 0.88));
+            Height = Math.Min(Height, Math.Floor(wa.Height * 0.84));
+            Left = wa.Left + (wa.Width - Width) / 2;
+            Top = wa.Top + (wa.Height - Height) / 2;
+        }
+    }
+
+    private void ToggleQr_Click(object sender, RoutedEventArgs e)
+    {
+        _forceShowQrWhenLocked = !_forceShowQrWhenLocked;
+        RefreshStatusUi();
     }
 
     private void UnbindDevice_Click(object sender, RoutedEventArgs e)

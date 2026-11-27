@@ -31,7 +31,7 @@ jobs:
       - name: Build WEP.app (Release, iphoneos, unsigned)
         working-directory: ios/WEP
         run: |
-          VERSION="2.2.${{ github.run_number }}"
+          VERSION="2.3.${{ github.run_number }}"
           BUILD_NUM="${{ github.run_number }}"
           SHORT_SHA="$(git rev-parse --short HEAD)"
           xcodebuild \
@@ -80,17 +80,15 @@ jobs:
       - name: Build WEPHOST_SETUP.exe & WEP.Host.exe
         shell: pwsh
         run: |
-          $ver = "2.2.${{ github.run_number }}"
+          $ver = "2.3.${{ github.run_number }}"
           $sha = (git rev-parse --short HEAD).Trim()
           ./windows/build-setup.ps1 -Version $ver -CommitSha $sha
 
-      - name: Upload Windows Setup & Host Artifacts
+      - name: Upload Windows Setup Artifact
         uses: actions/upload-artifact@v4
         with:
           name: WEP-Windows-Setup
-          path: |
-            dist/setup/WEPHOST_SETUP.exe
-            dist/host/WEP.Host.exe
+          path: dist/setup/WEPHOST_SETUP.exe
           retention-days: 90
 
   publish-release:
@@ -116,10 +114,10 @@ jobs:
       - name: Flatten & Generate version.json + manifest.plist
         run: |
           mkdir -p final_assets
-          find release_assets -type f \( -name "WEP.ipa" -o -name "WEPHOST_SETUP.exe" -o -name "WEP.Host.exe" \) -exec cp {} final_assets/ \;
+          find release_assets -type f \( -name "WEP.ipa" -o -name "WEPHOST_SETUP.exe" \) -exec cp {} final_assets/ \;
           ls -lh final_assets
 
-          VERSION="2.2.${{ github.run_number }}"
+          VERSION="2.3.${{ github.run_number }}"
           BUILD_NUM="${{ github.run_number }}"
           SHORT_SHA="$(git rev-parse --short HEAD)"
           COMMIT_MSG="$(git log -1 --pretty=%s)"
@@ -192,7 +190,6 @@ jobs:
             - **version.json**: Live auto-update manifest checked by both Windows Host and iOS app.
           files: |
             final_assets/WEPHOST_SETUP.exe
-            final_assets/WEP.Host.exe
             final_assets/WEP.ipa
             final_assets/version.json
             final_assets/manifest.plist

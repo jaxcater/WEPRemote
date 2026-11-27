@@ -276,13 +276,14 @@ public sealed class UpdateService : IDisposable
             File.Move(tempPart, tempInstaller, overwrite: true);
 
             var currentExe = Environment.ProcessPath ?? string.Empty;
-            var installDir = !string.IsNullOrWhiteSpace(currentExe)
-                ? Path.GetDirectoryName(currentExe) ?? Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Programs", "WEPHost")
-                : Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Programs", "WEPHost");
+            var currentDir = !string.IsNullOrWhiteSpace(currentExe) ? Path.GetDirectoryName(currentExe) : null;
+            var defaultInstallDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs", "WEPHost");
+            var installDir = !string.IsNullOrWhiteSpace(currentDir) &&
+                             File.Exists(Path.Combine(currentDir, "Uninstall.exe"))
+                ? currentDir
+                : defaultInstallDir;
 
             StatusMessage = "Đang chạy trình cập nhật tự động...";
             DownloadPercent = 100;
