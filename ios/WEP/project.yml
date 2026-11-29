@@ -7,7 +7,6 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    PRODUCT_NAME: WEP
     MARKETING_VERSION: "2.4.0"
     CURRENT_PROJECT_VERSION: "0"
     WEP_COMMIT_SHA: "local"
@@ -24,6 +23,7 @@ targets:
     settings:
       base:
         INFOPLIST_FILE: WEP/Info.plist
+        PRODUCT_NAME: WEP
         PRODUCT_BUNDLE_IDENTIFIER: com.wep.remote.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -40,6 +40,8 @@ targets:
       - target: WEP
     settings:
       base:
+        PRODUCT_NAME: WEPTests
+        PRODUCT_MODULE_NAME: WEPTests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
