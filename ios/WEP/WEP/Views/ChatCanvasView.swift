@@ -1,4 +1,11 @@
 import SwiftUI
+import PhotosUI
+import UIKit
+
+private struct PromptImage: Identifiable {
+    let id = UUID()
+    let data: Data
+}
 
 struct ChatCanvasView: View {
     @EnvironmentObject var appState: AppState
@@ -8,6 +15,10 @@ struct ChatCanvasView: View {
     @State private var showFileMentionSheet = false
     @State private var showSlashMenu = false
     @State private var sendInParallelSession = false
+    @State private var photoSelection: [PhotosPickerItem] = []
+    @State private var promptImages: [PromptImage] = []
+    @State private var imageBusy = false
+    @State private var imageError: String?
     @FocusState private var isPromptFocused: Bool
 
     var body: some View {
@@ -100,6 +111,9 @@ struct ChatCanvasView: View {
             )
             .environmentObject(appState)
             .preferredColorScheme(.dark)
+        }
+        .onChange(of: photoSelection) { _, items in
+            Task { await loadPhotos(items) }
         }
     }
 
@@ -225,6 +239,32 @@ struct ChatCanvasView: View {
 
     private var composerPanel: some View {
         VStack(spacing: 7) {
+            if let imageError {
+                Text(imageError).font(.caption).foregroundStyle(.orange)
+                    .padding(.horizontal, 12)
+            }
+            if imageBusy { ProgressView("Đang xử lý ảnh…").font(.caption) }
+            if !promptImages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(promptImages) { photo in
+                            if let uiImage = UIImage(data: photo.data) {
+                                Image(uiImage: uiImage)
+                                    .resizable().scaledToFill().frame(width: 64, height: 64).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(alignment: .topTrailing) {
+                                        Button {
+                                            promptImages.removeAll { $0.id == photo.id }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundStyle(.white, .black)
+                                        }.disabled(imageBusy)
+                                    }
+                            }
+                        }
+                    }.padding(.horizontal, 12)
+                }
+            }
             if !appState.pendingOfflinePrompts.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -440,6 +480,13 @@ struct ChatCanvasView: View {
                     .padding(.top, 10)
 
                 HStack(spacing: 8) {
+                    PhotosPicker(selection: $photoSelection, maxSelectionCount: max(1, 4 - promptImages.count), matching: .images) {
+                        Image(systemName: "photo.badge.plus")
+                            .foregroundColor(AgyTheme.accentCyan)
+                            .frame(width: 28, height: 28)
+                    }
+                    .accessibilityLabel("Đính kèm ảnh từ thư viện")
+                    .disabled(imageBusy || promptImages.count >= 4)
                     Button {
                         isPromptFocused = false
                         hideKeyboard()
@@ -518,17 +565,9 @@ struct ChatCanvasView: View {
                         }
                     }
 
-                    let canSend = !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let canSend = (!promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !promptImages.isEmpty) && !imageBusy
                     Button {
-                        let toSend = promptText
-                        let files = attachedFiles
-                        let useParallel = appState.currentTurnIsRunning && sendInParallelSession
-                        promptText = ""
-                        attachedFiles = []
-                        showSlashMenu = false
-                        isPromptFocused = false
-                        hideKeyboard()
-                        Task { await appState.sendPrompt(toSend, attachedFiles: files, inNewParallelSession: useParallel) }
+                        Task { await sendComposer() }
                     } label: {
                         Image(systemName: appState.currentTurnIsRunning ? (sendInParallelSession ? "arrow.branch" : "text.badge.plus") : "arrow.up")
                             .font(.system(size: 14, weight: .bold))
@@ -554,6 +593,73 @@ struct ChatCanvasView: View {
         }
         .padding(.top, 6)
         .background(AgyTheme.bgSidebar.opacity(0.85))
+    }
+
+    @MainActor private func loadPhotos(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty else { return }
+        imageBusy = true
+        imageError = nil
+        defer { imageBusy = false; photoSelection = [] }
+        do {
+            for item in items.prefix(max(0, 4 - promptImages.count)) {
+                guard let data = try await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
+                    throw WEPError.decodingError("Không đọc được ảnh đã chọn.")
+                }
+                let scale = min(1, 2048 / max(image.size.width, image.size.height))
+                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let resized = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                    UIColor.white.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                    image.draw(in: CGRect(origin: .zero, size: size))
+                }
+                guard let jpeg = resized.jpegData(compressionQuality: 0.85), jpeg.count <= 6 * 1024 * 1024 else {
+                    throw WEPError.decodingError("Ảnh quá lớn, vui lòng chọn ảnh nhỏ hơn.")
+                }
+                promptImages.append(PromptImage(data: jpeg))
+            }
+        } catch { imageError = error.localizedDescription }
+    }
+
+    @MainActor private func sendComposer() async {
+        guard !imageBusy else { return }
+        imageError = nil
+        let text = promptText
+        let photos = promptImages
+        let initialFiles = attachedFiles
+        let parallel = appState.currentTurnIsRunning && sendInParallelSession
+        let profileId = appState.activeProfile?.id
+        let sessionId = appState.activeSessionId
+        let workspace = appState.activeWorkspace.isEmpty ? (appState.hostInfo?.defaultWorkspace ?? "") : appState.activeWorkspace
+        imageBusy = true
+        defer { imageBusy = false }
+        do {
+            var files = initialFiles
+            if !photos.isEmpty {
+                guard appState.isConnected, let token = appState.activeProfile?.token else {
+                    throw WEPError.httpError(0, "Kết nối PC trước khi gửi ảnh. Ảnh vẫn được giữ để thử lại.")
+                }
+                for photo in photos {
+                    files.append(try await appState.client.uploadImage(photo.data, workspace: workspace, token: token))
+                }
+                let currentWorkspace = appState.activeWorkspace.isEmpty ? (appState.hostInfo?.defaultWorkspace ?? "") : appState.activeWorkspace
+                guard profileId == appState.activeProfile?.id, sessionId == appState.activeSessionId, workspace == currentWorkspace else {
+                    throw WEPError.httpError(0, "Bạn đã đổi PC, workspace hoặc hội thoại trong lúc tải ảnh. Hãy gửi lại.")
+                }
+            }
+            let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Hãy phân tích ảnh đính kèm." : text
+            if await appState.sendPrompt(prompt, attachedFiles: files, inNewParallelSession: parallel) {
+                if promptText == text { promptText = "" }
+                attachedFiles.removeAll { initialFiles.contains($0) }
+                promptImages.removeAll { item in photos.contains { $0.id == item.id } }
+                showSlashMenu = false
+                isPromptFocused = false
+                hideKeyboard()
+            } else { imageError = appState.connectionError ?? "Chưa gửi được prompt. Hãy thử lại." }
+        } catch { imageError = error.localizedDescription }
     }
 }
 

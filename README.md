@@ -1,4 +1,23 @@
-# WEP v2.0 — Antigravity, Codex & Live Cursor Remote (Windows + iPhone)
+# WEP — Antigravity, Codex & Live Cursor Remote (Windows + iPhone)
+
+## Chuyển tài khoản Antigravity và gửi ảnh từ iPhone
+
+- Giữ **Antigravity Tools / Manager** đang chạy trên PC. WEP Host tự đọc cổng và khóa API từ `%USERPROFILE%\.antigravity_tools\gui_config.json`, kết nối qua `127.0.0.1`. Khóa và token đăng nhập không được gửi về điện thoại.
+- Trên iPhone vào **Settings → Antigravity Manager trên PC → Tài khoản & chuyển tài khoản** để xem email, tài khoản hiện tại, quota và chuyển tài khoản. WEP dùng API `/api/accounts/switch` với `targetIde: "agy"` dành cho CLI; thao tác bị chặn khi Host còn tác vụ đang chạy. Nếu Manager đang tắt API, bật lại trên PC rồi tải lại danh sách.
+- Trong khung chat, bấm biểu tượng **ảnh**, chọn tối đa **4 ảnh**, nhập yêu cầu rồi gửi. Có thể xem trước và bỏ từng ảnh. Ảnh được giảm kích thước tối đa 2048 px và tải vào `.wep-attachments` trong workspace trên PC (mỗi ảnh tối đa 6 MB). Cần kết nối PC để tải ảnh; nếu gửi lỗi, nội dung và ảnh vẫn được giữ để thử lại.
+- Codex nhận ảnh qua `--image`. Antigravity CLI nhận đường dẫn ảnh trong prompt cùng yêu cầu mở ảnh bằng công cụ xem file/ảnh; model và công cụ đang dùng phải hỗ trợ đọc ảnh. Ảnh đã tải được giữ trên PC để các lượt tiếp theo còn tham chiếu được; có thể dọn `.wep-attachments` sau khi kết thúc hội thoại.
+- IPA lưu riêng phiên bản/build phát hành để không phụ thuộc số build do ứng dụng ký lại chỉnh sửa. Kiểm tra cập nhật đối chiếu version, build và commit; thông báo từ Host chỉ kích hoạt kiểm tra manifest iOS. Workflow kiểm tra metadata bên trong IPA, phát hành URL riêng cho từng phiên bản và tuần tự hóa các lần phát hành để tránh lệch IPA/manifest ở `latest`.
+
+Kiểm tra Host và hợp đồng API Manager:
+
+```powershell
+dotnet build windows/WEP.Host/WEP.Host.csproj -c Release
+dotnet run --project windows/WEP.Host.Tests/WEP.Host.Tests.csproj
+# Tùy chọn: chỉ đọc danh sách từ Manager đang cài, không chuyển tài khoản
+dotnet run --project windows/WEP.Host.Tests/WEP.Host.Tests.csproj -- --live-readonly
+```
+
+Các kiểm thử iOS chạy bằng Xcode trên macOS trong workflow build IPA.
 
 **WEP** là hệ thống điều khiển **Google Antigravity (`agy`)**, **OpenAI Codex (`codex`)** và **phiên làm việc Cursor đang mở** trên máy tính Windows ở nhà thông qua ứng dụng **WEP trên iPhone**.
 

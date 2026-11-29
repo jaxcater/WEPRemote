@@ -342,6 +342,9 @@ public sealed class UpdateStatusResponse
     public RemoteVersionManifest? Latest { get; set; }
 }
 
+public sealed record ManagerSwitchRequest(string AccountId);
+public sealed record ImageUploadRequest(string WorkspacePath, string Base64);
+
 public sealed class WsIncomingMessage
 {
     public string Type { get; set; } = string.Empty;

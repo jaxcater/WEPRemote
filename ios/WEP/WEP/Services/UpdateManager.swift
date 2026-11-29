@@ -60,11 +60,13 @@ final class UpdateManager: NSObject, ObservableObject {
     }()
 
     var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.2.0"
+        Bundle.main.infoDictionary?["WEPReleaseVersion"] as? String
+            ?? Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.4.0"
     }
 
     var currentBuildNumber: Int {
-        let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        let raw = Bundle.main.infoDictionary?["WEPReleaseBuild"] as? String
+            ?? Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
         return Int(raw) ?? 0
     }
 
@@ -107,14 +109,19 @@ final class UpdateManager: NSObject, ObservableObject {
             req.setValue("WEP-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
             let (data, resp) = try await session.data(for: req)
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
+            do {
                 let manifest = try JSONDecoder().decode(RemoteVersionManifest.self, from: data)
                 latestManifest = manifest
                 let newer = Self.isRemoteVersionNewer(
                     remoteVersion: manifest.version,
                     remoteBuild: manifest.buildNumber,
                     currentVersion: currentVersion,
-                    currentBuild: currentBuildNumber
+                    currentBuild: currentBuildNumber,
+                    remoteCommit: manifest.commitSha,
+                    currentCommit: currentCommitSha
                 )
                 availableUpdate = newer ? manifest : nil
                 if newer {
@@ -143,37 +150,14 @@ final class UpdateManager: NSObject, ObservableObject {
     }
 
     func handleRemotePushFromHost(payload: [String: Any]) {
-        guard let version = payload["version"] as? String, !version.isEmpty else { return }
-        let manifest = RemoteVersionManifest(
-            version: version,
-            buildNumber: payload["buildNumber"] as? Int,
-            commitSha: payload["commitSha"] as? String,
-            commitMessage: payload["commitMessage"] as? String,
-            publishedAt: nil,
-            windowsSetupUrl: payload["windowsSetupUrl"] as? String,
-            windowsHostUrl: nil,
-            windowsSha256: nil,
-            iosIpaUrl: payload["iosIpaUrl"] as? String,
-            iosManifestUrl: payload["iosManifestUrl"] as? String,
-            releaseHtmlUrl: nil
-        )
-        latestManifest = manifest
-        if Self.isRemoteVersionNewer(
-            remoteVersion: manifest.version,
-            remoteBuild: manifest.buildNumber,
-            currentVersion: currentVersion,
-            currentBuild: currentBuildNumber
-        ) {
-            availableUpdate = manifest
-            statusMessage = "Có bản cập nhật mới v\(manifest.version) trên GitHub!"
-            notifyIfNewVersion(manifest)
-        }
+        // Host notifications are hints; only the published iOS manifest decides availability.
+        Task { await checkForUpdates() }
     }
-
     private func notifyIfNewVersion(_ manifest: RemoteVersionManifest) {
         let lastNotified = UserDefaults.standard.string(forKey: lastNotifiedVersionKey)
-        guard lastNotified != manifest.version else { return }
-        UserDefaults.standard.set(manifest.version, forKey: lastNotifiedVersionKey)
+        let identity = "\(manifest.version):\(manifest.buildNumber ?? 0):\(manifest.commitSha ?? "")"
+        guard lastNotified != identity else { return }
+        UserDefaults.standard.set(identity, forKey: lastNotifiedVersionKey)
         NotificationManager.shared.notifyAppUpdateAvailable(
             version: manifest.version,
             commitMessage: manifest.commitMessage
@@ -242,7 +226,11 @@ final class UpdateManager: NSObject, ObservableObject {
     func downloadIpaForShareSheet() async {
         guard !isDownloadingIpa else { return }
         let ipaString = availableUpdate?.iosIpaUrl ?? latestManifest?.iosIpaUrl ?? Self.defaultIpaURL
-        guard let url = URL(string: ipaString) else { return }
+        guard var components = URLComponents(string: ipaString) else { return }
+        var query = components.queryItems ?? []
+        query.append(URLQueryItem(name: "wepBuild", value: "\(latestManifest?.version ?? "latest")-\(latestManifest?.buildNumber ?? 0)"))
+        components.queryItems = query
+        guard let url = components.url else { return }
 
         isDownloadingIpa = true
         downloadProgress = 0
@@ -270,8 +258,12 @@ final class UpdateManager: NSObject, ObservableObject {
         remoteVersion: String,
         remoteBuild: Int?,
         currentVersion: String,
-        currentBuild: Int
+        currentBuild: Int,
+        remoteCommit: String? = nil,
+        currentCommit: String? = nil
     ) -> Bool {
+        if let remoteCommit, let currentCommit,
+           isSameReleaseCommit(remoteCommit, currentCommit) { return false }
         let rParts = parseVersionTuple(remoteVersion)
         let lParts = parseVersionTuple(currentVersion)
 
@@ -286,6 +278,16 @@ final class UpdateManager: NSObject, ObservableObject {
             return true
         }
         return false
+    }
+
+    nonisolated private static func isSameReleaseCommit(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let b = rhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hex = CharacterSet(charactersIn: "0123456789abcdef")
+        guard a.count >= 7, b.count >= 7,
+              a.unicodeScalars.allSatisfy({ hex.contains($0) }),
+              b.unicodeScalars.allSatisfy({ hex.contains($0) }) else { return false }
+        return a.hasPrefix(b) || b.hasPrefix(a)
     }
 
     nonisolated private static func parseVersionTuple(_ raw: String) -> [Int] {

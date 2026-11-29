@@ -12,6 +12,12 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Antigravity Manager trên PC") {
+                    NavigationLink("Tài khoản & chuyển tài khoản") {
+                        AntigravityAccountsView()
+                    }
+                    .disabled(!appState.isConnected)
+                }
                 Section("App Updates (GitHub)") {
                     LabeledContent("WEP iPhone Version", value: "v\(updateManager.currentVersion)")
                     if let hostVer = appState.hostInfo?.version {

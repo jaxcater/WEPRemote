@@ -22,6 +22,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>WEPCommitSHA</key>
 	<string>$(WEP_COMMIT_SHA)</string>
+	<key>WEPReleaseVersion</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>WEPReleaseBuild</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>sidestore</string>

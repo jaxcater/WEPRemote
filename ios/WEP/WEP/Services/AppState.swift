@@ -839,13 +839,14 @@ final class AppState: ObservableObject {
         await refreshGitStatus()
     }
 
-    func sendPrompt(_ prompt: String, attachedFiles: [String] = [], inNewParallelSession: Bool = false) async {
+    @discardableResult
+    func sendPrompt(_ prompt: String, attachedFiles: [String] = [], inNewParallelSession: Bool = false) async -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
 
         let workspace = activeWorkspace.isEmpty ? (hostInfo?.defaultWorkspace ?? "") : activeWorkspace
 
-        guard let token = activeProfile?.token else { return }
+        guard let token = activeProfile?.token else { return false }
 
         if !isConnected {
             let item = PendingPromptItem(
@@ -863,7 +864,7 @@ final class AppState: ObservableObject {
             )
             pendingOfflinePrompts.append(item)
             savePendingOfflinePrompts()
-            return
+            return true
         }
 
         do {
@@ -894,8 +895,10 @@ final class AppState: ObservableObject {
                 attachedFiles: attachedFiles,
                 token: token
             )
+            return true
         } catch {
             connectionError = error.localizedDescription
+            return false
         }
     }
 

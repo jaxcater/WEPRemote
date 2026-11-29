@@ -57,6 +57,31 @@ final class WEPTests: XCTestCase {
         XCTAssertFalse(UpdateManager.isRemoteVersionNewer(remoteVersion: "2.1.9", remoteBuild: 99, currentVersion: "2.2.0", currentBuild: 2))
     }
 
+    func testSameCommitDoesNotAskToReinstallAfterResigning() {
+        XCTAssertFalse(UpdateManager.isRemoteVersionNewer(
+            remoteVersion: "2.3.87", remoteBuild: 87, currentVersion: "2.3.0", currentBuild: 1,
+            remoteCommit: "abcdef0123456789", currentCommit: "ABCDEF0"))
+        XCTAssertTrue(UpdateManager.isRemoteVersionNewer(
+            remoteVersion: "2.3.87", remoteBuild: 87, currentVersion: "2.3.86", currentBuild: 86,
+            remoteCommit: "abcdef0", currentCommit: "1234567"))
+        XCTAssertTrue(UpdateManager.isRemoteVersionNewer(
+            remoteVersion: "2.3.87", remoteBuild: 87, currentVersion: "2.3.86", currentBuild: 86,
+            remoteCommit: "local", currentCommit: "local"))
+        XCTAssertFalse(UpdateManager.isRemoteVersionNewer(
+            remoteVersion: "v2.3.87", remoteBuild: 87, currentVersion: "2.3.87", currentBuild: 87))
+    }
+
+    func testManagerAccountResponseDecodesWithoutCredentials() throws {
+        let data = Data("""
+        {"accounts":[{"id":"account-1","email":"test@example.com","name":"Test","isCurrent":true,
+        "disabled":false,"quotas":[{"name":"gemini","percentage":75}]}]}
+        """.utf8)
+        let response = try JSONDecoder().decode(ManagerAccountsResponse.self, from: data)
+        XCTAssertEqual(response.accounts.first?.id, "account-1")
+        XCTAssertEqual(response.accounts.first?.isCurrent, true)
+        XCTAssertEqual(response.accounts.first?.quotas.first?.percentage, 75)
+    }
+
     func testAiModelOptionSeparatesEfforts() throws {
         let json = """
         {

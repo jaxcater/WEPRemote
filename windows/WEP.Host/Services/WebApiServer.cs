@@ -80,6 +80,7 @@ public sealed class WebApiServer : IAsyncDisposable
     private readonly RendezvousService _rendezvous;
     private readonly UpdateService _update;
     private readonly LogService _log;
+    private readonly AntigravityManagerService _manager = new();
 
     private readonly ConcurrentDictionary<string, WsClientConnection> _wsClients = new();
     private WebApplication? _app;
@@ -572,6 +573,34 @@ public sealed class WebApiServer : IAsyncDisposable
             session.Title = string.IsNullOrWhiteSpace(req.Title) ? "Codex Session" : req.Title;
             _sessions.Save(session);
             return Results.Ok(session);
+        });
+
+        app.MapGet("/api/antigravity/accounts", async (CancellationToken ct) =>
+        {
+            try { return Results.Ok(await _manager.ListAccountsAsync(ct)); }
+            catch (Exception) { return Results.Json(new { error = "Không kết nối được Antigravity Manager. Kiểm tra API và cấu hình trên PC." }, statusCode: 502); }
+        });
+
+        app.MapPost("/api/antigravity/accounts/switch", async (ManagerSwitchRequest req, CancellationToken ct) =>
+        {
+            if (_sessions.ListAll().Any(s => s.IsRunning))
+                return Results.Conflict(new { error = "Chờ tác vụ đang chạy kết thúc trước khi chuyển tài khoản." });
+            try
+            {
+                await _manager.SwitchAsync(req.AccountId, ct);
+                return Results.Ok(await _manager.ListAccountsAsync(ct));
+            }
+            catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
+        });
+
+        app.MapPost("/api/attachments/image", async (ImageUploadRequest req, CancellationToken ct) =>
+        {
+            try
+            {
+                var path = await PromptImageStore.SaveAsync(req.Base64, req.WorkspacePath, _workspace.IsPathAllowed, ct);
+                return Results.Ok(new { path });
+            }
+            catch (Exception) { return Results.BadRequest(new { error = "Không lưu được ảnh vào workspace." }); }
         });
 
         app.MapGet("/api/models", async (bool? refresh, CancellationToken ct) =>
@@ -1089,5 +1118,6 @@ public sealed class WebApiServer : IAsyncDisposable
     {
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         await StopAsync();
+        _manager.Dispose();
     }
 }

@@ -949,6 +949,21 @@ final class WEPClient {
         )
     }
 
+    func managerAccounts(token: String) async throws -> ManagerAccountsResponse {
+        try await request(path: "/api/antigravity/accounts", token: token)
+    }
+
+    func switchManagerAccount(id: String, token: String) async throws -> ManagerAccountsResponse {
+        try await request(path: "/api/antigravity/accounts/switch", method: "POST",
+                          jsonBody: ["accountId": id], token: token, allowFailoverRetry: false)
+    }
+
+    func uploadImage(_ data: Data, workspace: String, token: String) async throws -> String {
+        let response: ImageUploadResponse = try await request(path: "/api/attachments/image", method: "POST",
+            jsonBody: ["workspacePath": workspace, "base64": data.base64EncodedString()], token: token)
+        return response.path
+    }
+
     private func applyAuthHeaders(to req: inout URLRequest, token: String, deviceSecret: String?) {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(deviceIdentity.deviceId, forHTTPHeaderField: "X-WEP-Device-Id")

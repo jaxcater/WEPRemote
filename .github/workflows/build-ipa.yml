@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: wep-release
+  cancel-in-progress: false
+
 jobs:
   build-ios-ipa:
     name: Build Unsigned WEP.ipa (macOS Xcode)
@@ -31,7 +35,7 @@ jobs:
       - name: Build WEP.app (Release, iphoneos, unsigned)
         working-directory: ios/WEP
         run: |
-          VERSION="2.3.${{ github.run_number }}"
+          VERSION="2.4.${{ github.run_number }}"
           BUILD_NUM="${{ github.run_number }}"
           SHORT_SHA="$(git rev-parse --short HEAD)"
           xcodebuild \
@@ -47,6 +51,14 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             clean build
+
+      - name: Test iOS regressions on simulator
+        working-directory: ios/WEP
+        run: |
+          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for v in d["devices"].values() for x in v if x["name"].startswith("iPhone")))')
+          xcodebuild test -project WEP.xcodeproj -scheme WEP -configuration Debug \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Package WEP.ipa
         working-directory: ios/WEP
@@ -80,9 +92,12 @@ jobs:
       - name: Build WEPHOST_SETUP.exe & WEP.Host.exe
         shell: pwsh
         run: |
-          $ver = "2.3.${{ github.run_number }}"
+          $ver = "2.4.${{ github.run_number }}"
           $sha = (git rev-parse --short HEAD).Trim()
           ./windows/build-setup.ps1 -Version $ver -CommitSha $sha
+
+      - name: Test Manager integration contract
+        run: dotnet run --project windows/WEP.Host.Tests/WEP.Host.Tests.csproj
 
       - name: Upload Windows Setup Artifact
         uses: actions/upload-artifact@v4
@@ -117,17 +132,27 @@ jobs:
           find release_assets -type f \( -name "WEP.ipa" -o -name "WEPHOST_SETUP.exe" \) -exec cp {} final_assets/ \;
           ls -lh final_assets
 
-          VERSION="2.3.${{ github.run_number }}"
+          VERSION="2.4.${{ github.run_number }}"
           BUILD_NUM="${{ github.run_number }}"
           SHORT_SHA="$(git rev-parse --short HEAD)"
           COMMIT_MSG="$(git log -1 --pretty=%s)"
           PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           WIN_SHA256="$(sha256sum final_assets/WEPHOST_SETUP.exe | awk '{print $1}')"
 
+          python3 - "$VERSION" "$BUILD_NUM" "$SHORT_SHA" << 'PYEOF'
+          import plistlib, sys, zipfile
+          with zipfile.ZipFile("final_assets/WEP.ipa") as ipa:
+              info = plistlib.loads(ipa.read("Payload/WEP.app/Info.plist"))
+          expected = dict(CFBundleShortVersionString=sys.argv[1], CFBundleVersion=sys.argv[2],
+                          WEPReleaseVersion=sys.argv[1], WEPReleaseBuild=sys.argv[2], WEPCommitSHA=sys.argv[3])
+          for key, value in expected.items():
+              assert info.get(key) == value, f"IPA metadata mismatch: {key}"
+          PYEOF
+
           python3 - "$VERSION" "$BUILD_NUM" "$SHORT_SHA" "$COMMIT_MSG" "$PUBLISHED_AT" "$WIN_SHA256" << 'PYEOF'
           import json, sys
           version, build_num, sha, msg, pub, win_sha = sys.argv[1:7]
-          base = "https://github.com/jaxcater/WEPRemote/releases/download/latest"
+          base = f"https://github.com/jaxcater/WEPRemote/releases/download/v{version}"
           manifest = {
               "version": version,
               "buildNumber": int(build_num),
@@ -159,7 +184,7 @@ jobs:
                     <key>kind</key>
                     <string>software-package</string>
                     <key>url</key>
-                    <string>https://github.com/jaxcater/WEPRemote/releases/download/latest/WEP.ipa</string>
+                    <string>https://github.com/jaxcater/WEPRemote/releases/download/v${VERSION}/WEP.ipa</string>
                   </dict>
                 </array>
                 <key>metadata</key>
@@ -178,6 +203,19 @@ jobs:
           </dict>
           </plist>
           EOF
+
+      - name: Publish versioned assets before updating latest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.4.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: WEP 2.4.${{ github.run_number }}
+          files: |
+            final_assets/WEPHOST_SETUP.exe
+            final_assets/WEP.ipa
+            final_assets/version.json
+            final_assets/manifest.plist
+          make_latest: false
 
       - name: Publish to GitHub Release (latest)
         uses: softprops/action-gh-release@v2

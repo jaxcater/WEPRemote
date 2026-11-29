@@ -591,6 +591,12 @@ public sealed class AgyRunnerService
             psi.ArgumentList.Add(session.CodexThreadId!);
         }
 
+        foreach (var image in turn.AttachedFiles.Where(f =>
+                     new[] { ".jpg", ".jpeg", ".png", ".webp" }.Contains(Path.GetExtension(f).ToLowerInvariant())))
+        {
+            psi.ArgumentList.Add("--image");
+            psi.ArgumentList.Add(image);
+        }
         psi.ArgumentList.Add("-"); // Read prompt cleanly from stdin
 
         var sw = Stopwatch.StartNew();
@@ -1158,6 +1164,10 @@ public sealed class AgyRunnerService
         foreach (var file in turn.AttachedFiles)
         {
             sb.AppendLine($"- {file}");
+        }
+        if (turn.AttachedFiles.Any(f => new[] { ".jpg", ".jpeg", ".png", ".webp" }.Contains(Path.GetExtension(f).ToLowerInvariant())))
+        {
+            sb.AppendLine("The attached image files are visual references. Open and inspect them using your image/file viewing tools before answering or modifying code. Follow the user's prompt using what you see in these images.");
         }
         sb.AppendLine();
         sb.Append(turn.Prompt);
