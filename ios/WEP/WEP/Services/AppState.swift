@@ -56,9 +56,11 @@ final class AppState: ObservableObject {
     @Published var codexThreads: [CodexThreadSummary] = []
 
     @Published var models: [AiModelOption] = [
+        AiModelOption(id: "gemini-4-neon", displayName: "Gemini 4 Neon", engine: "antigravity", baseModel: "gemini-4-neon", defaultEffort: "high", supportedEfforts: ["low", "medium", "high", "xhigh"]),
+        AiModelOption(id: "gemini-4-carbon", displayName: "Gemini 4 Carbon", engine: "antigravity", baseModel: "gemini-4-carbon", defaultEffort: "high", supportedEfforts: ["low", "medium", "high"]),
         AiModelOption(id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen", engine: "antigravity", baseModel: "gemini-4-hydrogen", defaultEffort: "high", supportedEfforts: ["low", "medium", "high", "xhigh"]),
-        AiModelOption(id: "gemini-4-argon", displayName: "Gemini 4 Argon", engine: "antigravity", baseModel: "gemini-4-argon", defaultEffort: "high", supportedEfforts: ["low", "medium", "high"]),
-        AiModelOption(id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash", engine: "antigravity", baseModel: "gemini-3.8-flash", defaultEffort: "high", supportedEfforts: ["low", "medium", "high"]),
+        AiModelOption(id: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", engine: "antigravity", baseModel: "gemini-pro-orchestrator-neon", defaultEffort: "", supportedEfforts: []),
+        AiModelOption(id: "gemini-pro-orchestrator", displayName: "Orchestrator (Carbon)", engine: "antigravity", baseModel: "gemini-pro-orchestrator", defaultEffort: "", supportedEfforts: []),
         AiModelOption(id: "claude-opus-5-5", displayName: "Claude Opus 5.5", engine: "antigravity", baseModel: "claude-opus-5-5", defaultEffort: "high", supportedEfforts: ["low", "medium", "high"]),
         AiModelOption(id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5", engine: "antigravity", baseModel: "claude-sonnet-5-5", defaultEffort: "high", supportedEfforts: ["low", "medium", "high"]),
         AiModelOption(id: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", engine: "codex", baseModel: "gpt-6.1-sol", defaultEffort: "medium", supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"]),
@@ -309,16 +311,21 @@ final class AppState: ObservableObject {
     func selectModel(_ modelId: String) {
         selectedModel = modelId
         if let option = modelsForSelectedEngine.first(where: { $0.id == modelId }) {
-            if !option.efforts.contains(selectedEffort) {
-                selectedEffort = option.defaultEffort ?? option.efforts.first ?? "high"
+            let supported = option.efforts
+            if supported.isEmpty {
+                selectedEffort = ""
+            } else if !supported.contains(selectedEffort) {
+                selectedEffort = (option.defaultEffort.flatMap { $0.isEmpty ? nil : $0 }) ?? supported.first ?? "high"
             }
         }
     }
 
     private func clampEffortToCurrentModel() {
         let supported = supportedEffortsForCurrentModel
-        if !supported.contains(selectedEffort) {
-            selectedEffort = currentModelOption?.defaultEffort ?? supported.first ?? "medium"
+        if supported.isEmpty {
+            selectedEffort = ""
+        } else if !supported.contains(selectedEffort) {
+            selectedEffort = (currentModelOption?.defaultEffort.flatMap { $0.isEmpty ? nil : $0 }) ?? supported.first ?? "medium"
         }
     }
 

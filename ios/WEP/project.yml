@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "2.4.0"
+    MARKETING_VERSION: "2.4.1"
     CURRENT_PROJECT_VERSION: "0"
     WEP_COMMIT_SHA: "local"
     GENERATE_INFOPLIST_FILE: NO

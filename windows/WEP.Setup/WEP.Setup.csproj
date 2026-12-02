@@ -9,8 +9,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>WEPHOST_SETUP</AssemblyName>
     <RootNamespace>WEP.Setup</RootNamespace>
-    <Version>2.4.0</Version>
-    <InformationalVersion>2.4.0+local</InformationalVersion>
+    <Version>2.4.1</Version>
+    <InformationalVersion>2.4.1+local</InformationalVersion>
     <ApplicationTitle>WEP Studio Host Installer</ApplicationTitle>
     <ApplicationIcon>..\WEP.Host\Assets\wep.ico</ApplicationIcon>
   </PropertyGroup>

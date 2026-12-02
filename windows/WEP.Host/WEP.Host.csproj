@@ -9,8 +9,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>WEP.Host</AssemblyName>
     <RootNamespace>WEP.Host</RootNamespace>
-    <Version>2.4.0</Version>
-    <InformationalVersion>2.4.0+local</InformationalVersion>
+    <Version>2.4.1</Version>
+    <InformationalVersion>2.4.1+local</InformationalVersion>
     <ApplicationTitle>WEP Host — Antigravity Remote Gateway</ApplicationTitle>
     <ApplicationIcon>Assets\wep.ico</ApplicationIcon>
   </PropertyGroup>

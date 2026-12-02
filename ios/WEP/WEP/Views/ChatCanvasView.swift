@@ -431,42 +431,44 @@ struct ChatCanvasView: View {
             }
             .padding(.horizontal, 12)
 
-            // BAR 2: Dedicated Reasoning Effort Pill Strip (low, medium, high, xhigh, max, ultra)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "gauge.with.needle")
-                            .font(.system(size: 10))
-                        Text("Effort")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundColor(AgyTheme.textMuted)
-                    .padding(.trailing, 2)
+            // BAR 2: Dedicated Reasoning Effort Pill Strip (hidden when model has no effort levels, e.g. Orchestrator)
+            if !appState.supportedEffortsForCurrentModel.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "gauge.with.needle")
+                                .font(.system(size: 10))
+                            Text("Effort")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(AgyTheme.textMuted)
+                        .padding(.trailing, 2)
 
-                    ForEach(appState.supportedEffortsForCurrentModel, id: \.self) { effRaw in
-                        let eff = ReasoningEffort(rawValue: effRaw)
-                        let selected = appState.selectedEffort == effRaw
-                        let tint = eff?.color ?? AgyTheme.accentIndigo
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.12)) {
-                                appState.selectedEffort = effRaw
+                        ForEach(appState.supportedEffortsForCurrentModel, id: \.self) { effRaw in
+                            let eff = ReasoningEffort(rawValue: effRaw)
+                            let selected = appState.selectedEffort == effRaw
+                            let tint = eff?.color ?? AgyTheme.accentIndigo
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.12)) {
+                                    appState.selectedEffort = effRaw
+                                }
+                            } label: {
+                                Text(eff?.label ?? effRaw.capitalized)
+                                    .font(.system(size: 11, weight: selected ? .bold : .medium, design: .monospaced))
+                                    .foregroundColor(selected ? .white : AgyTheme.textSecondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(selected ? tint.opacity(0.85) : AgyTheme.bgCard)
+                                    .cornerRadius(7)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(selected ? tint : AgyTheme.borderSubtle, lineWidth: 1)
+                                    )
                             }
-                        } label: {
-                            Text(eff?.label ?? effRaw.capitalized)
-                                .font(.system(size: 11, weight: selected ? .bold : .medium, design: .monospaced))
-                                .foregroundColor(selected ? .white : AgyTheme.textSecondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(selected ? tint.opacity(0.85) : AgyTheme.bgCard)
-                                .cornerRadius(7)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7)
-                                        .stroke(selected ? tint : AgyTheme.borderSubtle, lineWidth: 1)
-                                )
                         }
                     }
+                    .padding(.horizontal, 12)
                 }
-                .padding(.horizontal, 12)
             }
 
             // Input Box
@@ -753,9 +755,22 @@ struct TurnView: View {
                         .textSelection(.enabled)
                 }
                 .padding(12)
-                .background(AgyTheme.bgCard)
+                .background(turn.status == "error" ? AgyTheme.danger.opacity(0.10) : AgyTheme.bgCard)
                 .cornerRadius(12)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AgyTheme.borderSubtle, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(turn.status == "error" ? AgyTheme.danger.opacity(0.45) : AgyTheme.borderSubtle, lineWidth: 1))
+            } else if turn.status == "error" {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(AgyTheme.danger)
+                    Text("\(engine.displayName) failed without output. Check Live Console on PC Host for details.")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(AgyTheme.danger)
+                }
+                .padding(10)
+                .background(AgyTheme.danger.opacity(0.10))
+                .cornerRadius(10)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(AgyTheme.danger.opacity(0.4), lineWidth: 1))
             } else if turn.status == "running" {
                 HStack(spacing: 8) {
                     ProgressView()

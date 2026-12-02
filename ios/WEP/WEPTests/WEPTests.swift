@@ -100,6 +100,23 @@ final class WEPTests: XCTestCase {
         XCTAssertEqual(model.defaultEffort, "medium")
     }
 
+    func testAiModelOptionPreservesEmptyEffortsForOrchestrator() throws {
+        let json = """
+        {
+          "id": "gemini-pro-orchestrator-neon",
+          "displayName": "Orchestrator (Neon)",
+          "engine": "antigravity",
+          "baseModel": "gemini-pro-orchestrator-neon",
+          "defaultEffort": "",
+          "supportedEfforts": []
+        }
+        """.data(using: .utf8)!
+
+        let model = try JSONDecoder().decode(AiModelOption.self, from: json)
+        XCTAssertEqual(model.resolvedEngine, .antigravity)
+        XCTAssertTrue(model.efforts.isEmpty)
+    }
+
     func testSessionTurnDecodesDecisionAndQueuedState() throws {
         let json = """
         {

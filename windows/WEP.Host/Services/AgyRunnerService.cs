@@ -128,15 +128,16 @@ public sealed class AgyRunnerService
             {
                 if (m.SupportedEfforts.Count == 0)
                 {
-                    m.SupportedEfforts = new List<string> { "low", "medium", "high" };
+                    m.DefaultEffort = string.Empty;
                 }
                 else
                 {
                     m.SupportedEfforts = m.SupportedEfforts
                         .OrderBy(e => Array.IndexOf(EffortOrder, e) is int idx and >= 0 ? idx : 99)
                         .ToList();
+                    if (m.SupportedEfforts.Contains("high")) m.DefaultEffort = "high";
+                    else m.DefaultEffort = m.SupportedEfforts[0];
                 }
-                if (m.SupportedEfforts.Contains("high")) m.DefaultEffort = "high";
             }
 
             return grouped.Values.ToList();
@@ -440,9 +441,60 @@ public sealed class AgyRunnerService
             return;
         }
 
-        var resolvedModelId = ResolveAgyModelId(baseModel, effort);
+        var (resolvedModelId, resolvedEffortArg) = ResolveAgyInvocation(baseModel, effort);
         var prompt = BuildPromptWithFiles(turn);
 
+        Process? proc = null;
+        try
+        {
+            proc = await ExecuteAgySingleAttemptAsync(session, turn, resolvedModelId, resolvedEffortArg, mode, skipPermissions, prompt);
+
+            // Safety fallback: if a newly added or unknown model rejects --effort, retry once without --effort
+            if (resolvedEffortArg != null &&
+                turn.Status == "error" &&
+                (turn.ResponseText.Contains("--effort is not supported", StringComparison.OrdinalIgnoreCase) ||
+                 turn.ResponseText.Contains("invalid model selection", StringComparison.OrdinalIgnoreCase)))
+            {
+                _log.Warn("Agy", $"Model {resolvedModelId} rejected --effort={resolvedEffortArg}; retrying without --effort...");
+                proc?.Dispose();
+                proc = null;
+                turn.Status = "running";
+                turn.ResponseText = string.Empty;
+                turn.ThinkingText = string.Empty;
+                turn.ToolSteps.Clear();
+                turn.Effort = string.Empty;
+                _sessions.Save(session);
+
+                proc = await ExecuteAgySingleAttemptAsync(session, turn, resolvedModelId, null, mode, skipPermissions, prompt);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (turn.Status is "running" or "error")
+            {
+                turn.Status = "error";
+                if (string.IsNullOrWhiteSpace(turn.ResponseText))
+                {
+                    turn.ResponseText = $"Antigravity error: {ex.Message}";
+                }
+            }
+            _log.Error("Agy", $"Session {session.Id} error: {ex.Message}");
+        }
+        finally
+        {
+            await CompleteTurnCleanupAsync(session, turn, proc, skipPermissions);
+        }
+    }
+
+    private async Task<Process?> ExecuteAgySingleAttemptAsync(
+        SessionRecord session,
+        SessionTurn turn,
+        string resolvedModelId,
+        string? effortArg,
+        string mode,
+        bool skipPermissions,
+        string prompt)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = _config.Current.AgyExecutablePath,
@@ -461,8 +513,11 @@ public sealed class AgyRunnerService
         psi.ArgumentList.Add("stream-json");
         psi.ArgumentList.Add("--model");
         psi.ArgumentList.Add(resolvedModelId);
-        psi.ArgumentList.Add("--effort");
-        psi.ArgumentList.Add(effort is "ultra" ? "max" : effort);
+        if (!string.IsNullOrWhiteSpace(effortArg))
+        {
+            psi.ArgumentList.Add("--effort");
+            psi.ArgumentList.Add(effortArg);
+        }
 
         if (mode is "auto" or "accept-edits" or "plan")
         {
@@ -481,55 +536,38 @@ public sealed class AgyRunnerService
             psi.ArgumentList.Add(session.AgyConversationId);
         }
 
-        Process? proc = null;
-        try
+        var proc = new Process { StartInfo = psi };
+        proc.Start();
+        _activeProcesses[session.Id] = proc;
+        ActiveRunsChanged?.Invoke();
+
+        _log.Info("Agy", $"Started {resolvedModelId} (effort={(effortArg ?? "none")}) in {session.WorkspacePath}");
+
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        while (true)
         {
-            proc = new Process { StartInfo = psi };
-            proc.Start();
-            _activeProcesses[session.Id] = proc;
-            ActiveRunsChanged?.Invoke();
-
-            _log.Info("Agy", $"Started {resolvedModelId} (effort={effort}) in {session.WorkspacePath}");
-
-            var stderrTask = proc.StandardError.ReadToEndAsync();
-            while (true)
-            {
-                var line = await proc.StandardOutput.ReadLineAsync();
-                if (line == null) break;
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                await ProcessAgyNdjsonLineAsync(session, turn, line);
-            }
-
-            await proc.WaitForExitAsync();
-            var stderr = await stderrTask;
-
-            if (turn.Status == "running")
-            {
-                turn.Status = proc.ExitCode == 0 ? "success" : "error";
-                if (proc.ExitCode != 0 && string.IsNullOrWhiteSpace(turn.ResponseText))
-                {
-                    turn.ResponseText = string.IsNullOrWhiteSpace(stderr)
-                        ? $"agy.exe exited with code {proc.ExitCode}."
-                        : stderr.Trim();
-                }
-            }
+            var line = await proc.StandardOutput.ReadLineAsync();
+            if (line == null) break;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            await ProcessAgyNdjsonLineAsync(session, turn, line);
         }
-        catch (Exception ex)
+
+        await proc.WaitForExitAsync();
+        var stderr = CleanCliStderr(await stderrTask);
+
+        if (turn.Status == "running")
         {
-            if (turn.Status == "running")
-            {
-                turn.Status = "error";
-                if (string.IsNullOrWhiteSpace(turn.ResponseText))
-                {
-                    turn.ResponseText = $"Antigravity error: {ex.Message}";
-                }
-            }
-            _log.Error("Agy", $"Session {session.Id} error: {ex.Message}");
+            turn.Status = proc.ExitCode == 0 ? "success" : "error";
         }
-        finally
+
+        if ((turn.Status == "error" || proc.ExitCode != 0) && string.IsNullOrWhiteSpace(turn.ResponseText))
         {
-            await CompleteTurnCleanupAsync(session, turn, proc, skipPermissions);
+            turn.ResponseText = string.IsNullOrWhiteSpace(stderr)
+                ? $"agy.exe exited with code {proc.ExitCode}."
+                : stderr;
         }
+
+        return proc;
     }
 
     private async Task RunCodexProcessAsync(
@@ -624,18 +662,19 @@ public sealed class AgyRunnerService
             }
 
             await proc.WaitForExitAsync();
-            var stderr = await stderrTask;
+            var stderr = CleanCliStderr(await stderrTask);
             turn.DurationSeconds = sw.Elapsed.TotalSeconds;
 
             if (turn.Status == "running")
             {
                 turn.Status = proc.ExitCode == 0 ? "success" : "error";
-                if (proc.ExitCode != 0 && string.IsNullOrWhiteSpace(turn.ResponseText))
-                {
-                    turn.ResponseText = string.IsNullOrWhiteSpace(stderr)
-                        ? $"codex.exe exited with code {proc.ExitCode}."
-                        : stderr.Trim();
-                }
+            }
+
+            if ((turn.Status == "error" || proc.ExitCode != 0) && string.IsNullOrWhiteSpace(turn.ResponseText))
+            {
+                turn.ResponseText = string.IsNullOrWhiteSpace(stderr)
+                    ? $"codex.exe exited with code {proc.ExitCode}."
+                    : stderr;
             }
         }
         catch (Exception ex)
@@ -768,6 +807,28 @@ public sealed class AgyRunnerService
                     ? (msgEl.GetString() ?? "Approval or user decision required to continue.")
                     : "Approval or user decision required to continue.";
                 await MarkNeedsDecisionAsync(session, turn, decisionMsg);
+                return;
+            }
+
+            if (eventType is "error" or "turn.failed")
+            {
+                turn.Status = "error";
+                var errMsg = root.TryGetProperty("message", out var msgEl) ? msgEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(errMsg) &&
+                    root.TryGetProperty("error", out var errObj) &&
+                    errObj.ValueKind == JsonValueKind.Object &&
+                    errObj.TryGetProperty("message", out var innerMsg))
+                {
+                    errMsg = innerMsg.GetString();
+                }
+                if (!string.IsNullOrWhiteSpace(errMsg))
+                {
+                    turn.ResponseText = string.IsNullOrWhiteSpace(turn.ResponseText)
+                        ? errMsg
+                        : $"{turn.ResponseText}\n\n{errMsg}";
+                    await EmitAsync("agent.text_delta", new { sessionId = session.Id, turnId = turn.Id, delta = errMsg });
+                }
+                _sessions.Save(session);
                 return;
             }
 
@@ -916,6 +977,25 @@ public sealed class AgyRunnerService
                 return;
             }
 
+            if (eventName == "error")
+            {
+                turn.Status = "error";
+                var errText = root.TryGetProperty("error", out var eEl) ? eEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(errText) && root.TryGetProperty("message", out var mEl))
+                {
+                    errText = mEl.GetString();
+                }
+                if (!string.IsNullOrWhiteSpace(errText))
+                {
+                    turn.ResponseText = string.IsNullOrWhiteSpace(turn.ResponseText)
+                        ? errText
+                        : $"{turn.ResponseText}\n\n{errText}";
+                    await EmitAsync("agent.text_delta", new { sessionId = session.Id, turnId = turn.Id, delta = errText });
+                }
+                _sessions.Save(session);
+                return;
+            }
+
             if (eventName == "result" && root.TryGetProperty("result", out var res))
             {
                 var status = res.TryGetProperty("status", out var sEl) ? sEl.GetString() : "SUCCESS";
@@ -927,6 +1007,25 @@ public sealed class AgyRunnerService
                     if (!string.IsNullOrWhiteSpace(finalResp) && string.IsNullOrWhiteSpace(turn.ResponseText))
                     {
                         turn.ResponseText = finalResp;
+                    }
+                }
+                if (res.TryGetProperty("error", out var errEl))
+                {
+                    var errMsg = errEl.GetString();
+                    if (!string.IsNullOrWhiteSpace(errMsg))
+                    {
+                        _log.Error("Agy", $"CLI returned error for session {session.Id}: {errMsg}");
+                        if (string.IsNullOrWhiteSpace(turn.ResponseText))
+                        {
+                            turn.ResponseText = errMsg;
+                            await EmitAsync("agent.text_delta", new { sessionId = session.Id, turnId = turn.Id, delta = errMsg });
+                        }
+                        else if (!turn.ResponseText.Contains(errMsg, StringComparison.Ordinal))
+                        {
+                            var suffix = $"\n\nError: {errMsg}";
+                            turn.ResponseText += suffix;
+                            await EmitAsync("agent.text_delta", new { sessionId = session.Id, turnId = turn.Id, delta = suffix });
+                        }
                     }
                 }
                 if (res.TryGetProperty("usage", out var uEl))
@@ -1138,7 +1237,7 @@ public sealed class AgyRunnerService
         return string.IsNullOrWhiteSpace(summary) ? fallback : summary;
     }
 
-    private string ResolveAgyModelId(string baseModel, string effort)
+    private (string ModelId, string? EffortArg) ResolveAgyInvocation(string baseModel, string? effort)
     {
         var match = _cachedModels.FirstOrDefault(m =>
             m.Engine == "antigravity" &&
@@ -1147,13 +1246,50 @@ public sealed class AgyRunnerService
 
         if (match != null)
         {
-            var candidate = $"{match.BaseModel}-{effort}";
+            if (match.SupportedEfforts.Count == 0)
+            {
+                var fixedModelId = match.RawVariantIds.FirstOrDefault() ?? match.BaseModel;
+                return (fixedModelId, null);
+            }
+
+            var normalizedEffort = string.IsNullOrWhiteSpace(effort) ? string.Empty : effort.Trim().ToLowerInvariant();
+            if (normalizedEffort == "ultra" && !match.SupportedEfforts.Contains("ultra", StringComparer.OrdinalIgnoreCase))
+            {
+                normalizedEffort = match.SupportedEfforts.Contains("max", StringComparer.OrdinalIgnoreCase) ? "max" : "high";
+            }
+
+            var effectiveEffort = !string.IsNullOrWhiteSpace(normalizedEffort) &&
+                                  match.SupportedEfforts.Contains(normalizedEffort, StringComparer.OrdinalIgnoreCase)
+                ? normalizedEffort
+                : (!string.IsNullOrWhiteSpace(match.DefaultEffort)
+                    ? match.DefaultEffort
+                    : match.SupportedEfforts[0]);
+
+            var candidate = $"{match.BaseModel}-{effectiveEffort}";
             var exact = match.RawVariantIds.FirstOrDefault(v => v.Equals(candidate, StringComparison.OrdinalIgnoreCase));
-            if (exact != null) return exact;
-            if (match.RawVariantIds.Count > 0) return match.RawVariantIds[0];
+            var modelId = exact ?? (match.RawVariantIds.FirstOrDefault() ?? match.BaseModel);
+            return (modelId, effectiveEffort);
         }
 
-        return baseModel;
+        if (baseModel.Contains("orchestrator", StringComparison.OrdinalIgnoreCase))
+        {
+            return (baseModel, null);
+        }
+
+        var fallbackEffort = string.IsNullOrWhiteSpace(effort)
+            ? null
+            : (effort.Equals("ultra", StringComparison.OrdinalIgnoreCase) ? "max" : effort.Trim().ToLowerInvariant());
+        return (baseModel, fallbackEffort);
+    }
+
+    private static string CleanCliStderr(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(l => !l.StartsWith("warning: --mode auto is not available", StringComparison.OrdinalIgnoreCase) &&
+                        !l.Contains("process security environments are not supported", StringComparison.OrdinalIgnoreCase) &&
+                        !l.StartsWith("August 2026 or later update", StringComparison.OrdinalIgnoreCase));
+        return string.Join(Environment.NewLine, lines).Trim();
     }
 
     private static string BuildPromptWithFiles(SessionTurn turn)
@@ -1206,9 +1342,12 @@ public sealed class AgyRunnerService
 
     private static List<AiModelOption> DefaultAntigravityModels() => new()
     {
+        new() { Id = "gemini-4-neon", BaseModel = "gemini-4-neon", DisplayName = "Gemini 4 Neon", Engine = "antigravity", DefaultEffort = "high", SupportedEfforts = new() { "low", "medium", "high", "xhigh" }, RawVariantIds = new() { "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh" } },
+        new() { Id = "gemini-4-carbon", BaseModel = "gemini-4-carbon", DisplayName = "Gemini 4 Carbon", Engine = "antigravity", DefaultEffort = "high", SupportedEfforts = new() { "low", "medium", "high" }, RawVariantIds = new() { "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high" } },
         new() { Id = "gemini-4-hydrogen", BaseModel = "gemini-4-hydrogen", DisplayName = "Gemini 4 Hydrogen", Engine = "antigravity", DefaultEffort = "high", SupportedEfforts = new() { "low", "medium", "high", "xhigh" }, RawVariantIds = new() { "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh" } },
-        new() { Id = "gemini-4-argon", BaseModel = "gemini-4-argon", DisplayName = "Gemini 4 Argon", Engine = "antigravity", DefaultEffort = "high", SupportedEfforts = new() { "low", "medium", "high" }, RawVariantIds = new() { "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high" } },
-        new() { Id = "gemini-3.8-flash", BaseModel = "gemini-3.8-flash", DisplayName = "Gemini 3.8 Flash", Engine = "antigravity", DefaultEffort = "high", SupportedEfforts = new() { "low", "medium", "high" }, RawVariantIds = new() { "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high" } },
+        new() { Id = "gemini-pro-orchestrator-neon", BaseModel = "gemini-pro-orchestrator-neon", DisplayName = "Orchestrator (Neon)", Engine = "antigravity", DefaultEffort = string.Empty, SupportedEfforts = new(), RawVariantIds = new() { "gemini-pro-orchestrator-neon" } },
+        new() { Id = "gemini-pro-orchestrator", BaseModel = "gemini-pro-orchestrator", DisplayName = "Orchestrator (Carbon)", Engine = "antigravity", DefaultEffort = string.Empty, SupportedEfforts = new(), RawVariantIds = new() { "gemini-pro-orchestrator" } },
+        new() { Id = "gemini-pro-orchestrator-argon", BaseModel = "gemini-pro-orchestrator-argon", DisplayName = "Orchestrator (Argon)", Engine = "antigravity", DefaultEffort = string.Empty, SupportedEfforts = new(), RawVariantIds = new() { "gemini-pro-orchestrator-argon" } },
         new() { Id = "claude-opus-5-5", BaseModel = "claude-opus-5-5", DisplayName = "Claude Opus 5.5", Engine = "antigravity", DefaultEffort = "high", SupportedEfforts = new() { "low", "medium", "high" }, RawVariantIds = new() { "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high" } },
         new() { Id = "claude-sonnet-5-5", BaseModel = "claude-sonnet-5-5", DisplayName = "Claude Sonnet 5.5", Engine = "antigravity", DefaultEffort = "high", SupportedEfforts = new() { "low", "medium", "high" }, RawVariantIds = new() { "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high" } }
     };

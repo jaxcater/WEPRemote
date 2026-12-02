@@ -188,7 +188,7 @@ struct AiModelOption: Codable, Identifiable, Hashable {
     }
 
     var efforts: [String] {
-        if let list = supportedEfforts, !list.isEmpty { return list }
+        if let list = supportedEfforts { return list }
         return ["low", "medium", "high"]
     }
 }
